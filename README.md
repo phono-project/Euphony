@@ -102,9 +102,9 @@ Euphony 注册现代 Windows 宿主与 COM-less 激活能力，支持 Windows Te
 
 Euphony registers modern-host and COM-less capabilities so it can be selected in Windows Terminal. Updating requires registering the input method again through the installer or the existing Install command, then reopening Terminal.
 
-控制台等短生命周期 TSF 文档不读取上下文，也不累积提交历史；仍可生成无上下文候选。可选上下文读取失败时不阻断输入。
+控制台不读取应用上文，也不累积提交历史，仍可生成无上文候选。短生命周期的 GUI 文本框使用当前会话内的连续提交历史。读取应用上文失败时，输入可继续。
 
-Transitory TSF documents, including console hosts, use candidates without surrounding text or accumulated commit history. Failure to read optional context does not block input.
+Console hosts use candidates without surrounding text or commit history. Transitory GUI text fields use consecutive commits from the current session. Input continues when optional context cannot be read.
 
 ## 常用设置 / Settings
 

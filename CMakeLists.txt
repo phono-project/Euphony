@@ -41,7 +41,7 @@ if(BUILD_TESTING)
     target_include_directories(tsf_smoke_tests PRIVATE src)
     target_link_libraries(tsf_smoke_tests PRIVATE euphony_common uuid oleaut32)
     add_test(NAME tsf_smoke COMMAND tsf_smoke_tests $<TARGET_FILE:EuphonyTsf>)
-    set_tests_properties(tsf_smoke PROPERTIES TIMEOUT 30 ENVIRONMENT "EUPHONY_USER_DIR=${CMAKE_BINARY_DIR}/tsf-test-profile;EUPHONY_INSTANCE=tsf-smoke-${CMAKE_SIZEOF_VOID_P}")
+    set_tests_properties(tsf_smoke PROPERTIES TIMEOUT 45 ENVIRONMENT "EUPHONY_USER_DIR=${CMAKE_BINARY_DIR}/tsf-test-profile;EUPHONY_INSTANCE=tsf-smoke-${CMAKE_SIZEOF_VOID_P}")
 endif()
 
 if(EUPHONY_TSF_ONLY)

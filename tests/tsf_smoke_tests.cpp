@@ -47,6 +47,69 @@ template<class Predicate> void pump_until(Predicate predicate,DWORD timeout,cons
         MsgWaitForMultipleObjects(0,nullptr,FALSE,10,QS_ALLINPUT);
     }
 }
+class HostTextNotice final : public ITfEditSession, public ITfEditRecord, public IEnumTfRanges {
+    LONG refs_=1;
+    ComPtr<ITfContext> context_;
+    ComPtr<ITfTextEditSink> sink_;
+    ComPtr<ITfRange> changed_;
+    bool delivered_=false;
+    bool end_before_caret_;
+public:
+    HostTextNotice(ITfContext* context,ITfTextEditSink* sink,bool end_before_caret)
+        : context_(context),sink_(sink),end_before_caret_(end_before_caret) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid,void** out) override {
+        if (!out) return E_POINTER;
+        *out=nullptr;
+        if (iid==IID_IUnknown || iid==IID_ITfEditSession) *out=static_cast<ITfEditSession*>(this);
+        else if (iid==IID_ITfEditRecord) *out=static_cast<ITfEditRecord*>(this);
+        else if (iid==IID_IEnumTfRanges) *out=static_cast<IEnumTfRanges*>(this);
+        else return E_NOINTERFACE;
+        AddRef(); return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&refs_); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const auto remaining=InterlockedDecrement(&refs_);
+        if (!remaining) delete this;
+        return remaining;
+    }
+    HRESULT STDMETHODCALLTYPE DoEditSession(TfEditCookie cookie) override {
+        ComPtr<ITfRange> end;
+        auto hr=context_->GetStart(cookie,&changed_);
+        if (FAILED(hr)) return hr;
+        if (!end_before_caret_) {
+            hr=context_->GetEnd(cookie,&end);
+            if (FAILED(hr)) return hr;
+            hr=changed_->ShiftEndToRange(cookie,end.Get(),TF_ANCHOR_END);
+            if (FAILED(hr)) return hr;
+        }
+        return sink_->OnEndEdit(context_.Get(),cookie,this);
+    }
+    HRESULT STDMETHODCALLTYPE GetSelectionStatus(BOOL* changed) override {
+        *changed=FALSE;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetTextAndPropertyUpdates(DWORD,const GUID**,ULONG,IEnumTfRanges** ranges) override {
+        *ranges=static_cast<IEnumTfRanges*>(this);
+        AddRef();
+        return Reset();
+    }
+    HRESULT STDMETHODCALLTYPE Next(ULONG requested,ITfRange** ranges,ULONG* fetched) override {
+        *fetched=0;
+        if (!requested || delivered_) return S_FALSE;
+        delivered_=true;
+        *fetched=1;
+        changed_.CopyTo(ranges);
+        return requested==1?S_OK:S_FALSE;
+    }
+    HRESULT STDMETHODCALLTYPE Reset() override { delivered_=false; return S_OK; }
+    HRESULT STDMETHODCALLTYPE Skip(ULONG count) override {
+        if (!count) return S_OK;
+        if (delivered_) return S_FALSE;
+        delivered_=true;
+        return count==1?S_OK:S_FALSE;
+    }
+    HRESULT STDMETHODCALLTYPE Clone(IEnumTfRanges**) override { return E_NOTIMPL; }
+};
 void integration(ITfTextInputProcessorEx* service,ITfKeyEventSink* keys,ITfCandidateListUIElementBehavior* candidates) {
     ComPtr<ITfThreadMgrEx> manager; check(CoCreateInstance(CLSID_TF_ThreadMgr,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&manager)),"Thread manager unavailable");
     TfClientId client{}; check(manager->ActivateEx(&client,TF_TMAE_NOACTIVATETIP|TF_TMAE_NOACTIVATEKEYBOARDLAYOUT),"Thread activation failed");
@@ -100,7 +163,81 @@ void integration(ITfTextInputProcessorEx* service,ITfKeyEventSink* keys,ITfCandi
             check(keys->OnKeyDown(context.Get(),VK_ESCAPE,0,&eaten),"Composition cancellation key failed");
             pump_until([&] { return store->text==committed; },5000,"Escape did not remove only uncommitted preedit");
             store->clear();
+            if (store->transitory) {
+                check(keys->OnKeyDown(context.Get(),VK_OEM_7,0,&eaten),"Opening quote key failed");
+                pump_until([&] { return store->text==L"\u2018\u2019"; },5000,"Opening quote pair was not committed");
+                check(keys->OnKeyDown(context.Get(),VK_OEM_7,0,&eaten),"Closing quote key failed");
+                pump_until([&] { return store->text==L"\u2018\u2019\u2019"; },5000,
+                    "Transitory GUI lost the committed opening quote from its history");
+                store->clear();
+                const auto context_model=euphony::user_directory()/L"tsf-context.arpa";
+                const auto contextual_config=broker.call({{"version",1},{"op","set_config"},{"config",{
+                    {"model_enabled",false},{"use_surrounding",true},{"history_characters",256},
+                    {"learning",false},{"user_words_enabled",false},{"language_model_path",euphony::utf8(context_model.wstring())}}}});
+                if (!contextual_config.at("status").at("language_model_ready")) throw std::runtime_error("Context test language model did not load");
+                struct CommitNoticeCase { bool echo; bool end_before_caret; };
+                for (const auto [echo,end_before_caret] : {CommitNoticeCase{true,false},{true,true},{false,true}}) {
+                    for (const auto key : std::wstring_view(L"HAO"))
+                        check(keys->OnKeyDown(context.Get(),key,0,&eaten),"Commit notification test input failed");
+                    pump_until([&] { return store->text==L"hao"; },5000,"Commit notification preedit unavailable");
+                    check(keys->OnKeyDown(context.Get(),VK_SPACE,0,&eaten),"Commit notification selection failed");
+                    pump_until([&] { return store->text==L"好"; },5000,"Commit notification text unavailable");
+                    const std::wstring replacement=echo?L"好":L"吗";
+                    if (!echo) store->replace_text(replacement);
+                    ComPtr<ITfTextEditSink> edit_sink;
+                    check(service->QueryInterface(IID_PPV_ARGS(&edit_sink)),"Text edit sink missing");
+                    ComPtr<ITfEditSession> notice;
+                    notice.Attach(new HostTextNotice(context.Get(),edit_sink.Get(),end_before_caret));
+                    HRESULT edit_result{};
+                    check(context->RequestEditSession(client,notice.Get(),TF_ES_SYNC|TF_ES_READ,&edit_result),"Host notification request failed");
+                    check(edit_result,"Host text notification failed");
+                    check(keys->OnKeyDown(context.Get(),'N',0,&eaten),"Continuation test first key failed");
+                    check(keys->OnKeyDown(context.Get(),'I',0,&eaten),"Continuation test second key failed");
+                    pump_until([&] {
+                        BSTR first{};
+                        if (store->text!=replacement+L"ni" || FAILED(candidates->GetString(0,&first))) return false;
+                        const bool expected=first && std::wstring_view(first,SysStringLen(first))==(echo?L"尼":L"你");
+                        SysFreeString(first);
+                        return expected;
+                    },5000,echo?(end_before_caret?"Mismatched notification end erased the first commit":"Host notification erased the first commit from fallback history"):
+                        "External text edit kept stale history");
+                    check(keys->OnKeyDown(context.Get(),VK_ESCAPE,0,&eaten),"Continuation test cancellation failed");
+                    pump_until([&] { return store->text==replacement; },5000,"Continuation test cancellation removed committed text");
+                    store->clear();
+                }
+                broker.call({{"version",1},{"op","set_config"},{"config",initial_config}});
+            }
             if (cycle==0) {
+                const auto context_model=euphony::user_directory()/L"tsf-context.arpa";
+                {
+                    std::ofstream arpa(context_model,std::ios::binary);
+                    arpa << "\\data\\\nngram 1=6\nngram 2=4\n\n\\1-grams:\n"
+                         "-8\t<unk>\t0\n-1\t<s>\t0\n-1\t</s>\t0\n-0.1\t你\t0\n-3\t尼\t0\n-0.2\t好\t0\n"
+                         "\n\\2-grams:\n-0.1\t<s> 你\n-3\t<s> 尼\n-0.01\t好 尼\n-4\t好 你\n\n\\end\\\n";
+                    if (!arpa) throw std::runtime_error("Cannot write context test language model");
+                }
+                const auto contextual_config=broker.call({{"version",1},{"op","set_config"},{"config",{
+                    {"model_enabled",false},{"use_surrounding",true},{"history_characters",256},
+                    {"learning",false},{"user_words_enabled",false},{"language_model_path",euphony::utf8(context_model.wstring())}}}});
+                if (!contextual_config.at("status").at("language_model_ready")) throw std::runtime_error("Context test language model did not load");
+                store->replace_text(L"好");
+                store->block_prefix_read=true;
+                check(keys->OnKeyDown(context.Get(),'N',0,&eaten),"Context test first key failed");
+                check(keys->OnKeyDown(context.Get(),'I',0,&eaten),"Context test second key failed");
+                store->block_prefix_read=false;
+                pump_until([&] {
+                    BSTR first{};
+                    if (store->text!=L"好ni" || FAILED(candidates->GetString(0,&first))) return false;
+                    const bool contextual=first && std::wstring_view(first,SysStringLen(first))==L"尼";
+                    SysFreeString(first);
+                    return contextual;
+                },5000,"Post-write context did not rerank candidates without model polling");
+                check(keys->OnKeyDown(context.Get(),VK_ESCAPE,0,&eaten),"Context test cancellation failed");
+                pump_until([&] { return store->text==L"好"; },5000,"Context test cancellation removed application text");
+                store->clear();
+
+                broker.call({{"version",1},{"op","set_config"},{"config",initial_config}});
+
                 check(keys->OnTestKeyDown(context.Get(),VK_OEM_5,0,&eaten),"Backslash ownership failed");
                 if (!eaten) throw std::runtime_error("Idle backslash did not reach Chinese punctuation");
                 check(keys->OnKeyDown(context.Get(),VK_OEM_5,0,&eaten),"Backslash input failed");

@@ -212,6 +212,33 @@ int main() {
                 check(!candidate["model"].get<bool>() && utf8Tail(candidate["text"].get<std::string>(),1)==candidate["text"].get<std::string>(),"unigram route contains single-character dictionary words only");
             auto withContext=routing.request("poll",{},{{"context_valid",true},{"surrounding","好"}});
             check(withContext["candidate_source"]=="dictionary" && withContext["pending"]==true,"new surrounding context restores deep inference");
+
+            Client continuation{routed,"continuation"};
+            continuation.type("hao");
+            check(continuation.request("key","Space",{{"context_valid",true},{"surrounding","前文"}})["commit"]=="好",
+                "commit after existing application text");
+            const json emptyPrefix{{"context_valid",true},{"surrounding",""}};
+            continuation.request("key","n",emptyPrefix);
+            const auto firstContinuation=continuation.request("key","i",emptyPrefix);
+            check(firstContinuation["candidates"][0]["text"]=="尼" && firstContinuation["candidate_source"]!="unigram",
+                "first continuation uses the commit even when the host temporarily returns an empty prefix");
+            continuation.request("poll",{},{{"context_valid",true},{"surrounding","前文好"}});
+            const auto clearedPrefix=continuation.request("poll",{},emptyPrefix);
+            check(clearedPrefix["candidate_source"]=="unigram" && clearedPrefix["candidates"][0]["text"]=="你",
+                "an empty application prefix is authoritative after the host acknowledges the commit");
+
+            for (const std::string prefix : {" ", "\r\n", "\u200b"}) {
+                Client placeholder{routed,"placeholder"};
+                placeholder.type("hao");
+                check(placeholder.request("key","Space")["commit"]=="好","commit before a placeholder snapshot");
+                const json snapshot{{"context_valid",true},{"surrounding",prefix}};
+                placeholder.request("key","n",snapshot);
+                const auto first=placeholder.request("key","i",snapshot);
+                check(first["candidates"][0]["text"]=="尼",
+                    "a placeholder-only prefix cannot erase the first unacknowledged commit");
+                placeholder.request("close");
+            }
+
             routing.request("reset");
             auto incomplete=routing.type("n");
             check(incomplete["candidate_source"]!="unigram" && incomplete["pending"]==true,"initial abbreviation is not a complete syllable");

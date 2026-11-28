@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 #include <string>
+#include <string_view>
 
 // A small real TSF document host for integration tests. It has no visible
 // editor and explicitly requests UIless candidate presentation.
@@ -17,16 +18,19 @@ class TestTextStore final : public ITextStoreACP, public ITfContextOwnerComposit
 public:
     std::wstring text;
     UINT started{},ended{},ui_updates{};
-    bool show_candidates = false, defer_layout = false, transitory = false;
+    bool show_candidates = false, defer_layout = false, transitory = false, block_prefix_read = false;
     int layout_state = 0; // 0 ready, 1 TS_E_NOLAYOUT, 2 successful empty extent.
     void publish_layout(int state) { layout_state=state; if (sink_) sink_->OnLayoutChange(TS_LC_CHANGE,1); }
     TestTextStore() { window_=CreateWindowExW(0,L"EDIT",L"",WS_POPUP,0,0,1,1,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr); }
     ~TestTextStore() { if (window_) DestroyWindow(window_); }
     void password(bool value) { SetWindowLongPtrW(window_,GWL_STYLE,WS_POPUP|(value?ES_PASSWORD:0)); }
-    void clear() {
-        TS_TEXTCHANGE change{0,static_cast<LONG>(text.size()),0}; text.clear(); selection_.acpStart=selection_.acpEnd=0;
+    void replace_text(std::wstring_view replacement) {
+        const auto end=static_cast<LONG>(replacement.size());
+        TS_TEXTCHANGE change{0,static_cast<LONG>(text.size()),end};
+        text=replacement; selection_.acpStart=selection_.acpEnd=end;
         if (sink_) { sink_->OnTextChange(0,&change); sink_->OnSelectionChange(); }
     }
+    void clear() { replace_text({}); }
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid,void** out) override {
         if (!out) return E_POINTER; *out=nullptr;
         if (iid==IID_IUnknown || iid==IID_ITextStoreACP) *out=static_cast<ITextStoreACP*>(this);
@@ -65,6 +69,7 @@ public:
         if (!returned || !run_returned || !next) return E_POINTER;
         if (end==-1) end=static_cast<LONG>(text.size());
         if (start<0 || end<start || end>static_cast<LONG>(text.size())) return TS_E_INVALIDPOS;
+        if (block_prefix_read && requested && end>start) return E_FAIL;
         auto plain_amount=std::min<ULONG>(requested,static_cast<ULONG>(end-start));
         const auto amount=requested?plain_amount:(run_requested?static_cast<ULONG>(end-start):0);
         if (plain_amount && !plain) return E_POINTER;

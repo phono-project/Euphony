@@ -252,12 +252,13 @@ struct Engine::Impl {
         if (sensitive || state.contextDisabled) { state.history.clear(); state.pendingPrefixes.clear(); return; }
         if (!config.value("use_surrounding", true) || !request.value("context_valid", false)) return;
         // The TSF host supplies only the prefix before the composition/caret.
-        // An unchanged or partially acknowledged application prefix cannot
-        // erase a commit which TSF has not yet reflected in GetText.
+        // Before the host reflects a commit, a blank or older prefix can
+        // describe its temporary text buffer. Keep the local history until then.
         auto prefix = utf8Tail(request.value("surrounding", ""), historyLimit());
         if (!state.pendingPrefixes.empty()) {
             if (prefix == state.history) state.pendingPrefixes.clear();
-            else if (std::find(state.pendingPrefixes.begin(), state.pendingPrefixes.end(), prefix) != state.pendingPrefixes.end()) return;
+            else if (wide(prefix).find_first_not_of(L" \t\r\n\u200b") == std::wstring::npos ||
+                std::find(state.pendingPrefixes.begin(), state.pendingPrefixes.end(), prefix) != state.pendingPrefixes.end()) return;
             else state.pendingPrefixes.clear();
         }
         if (state.history != prefix) {

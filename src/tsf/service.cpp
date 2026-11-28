@@ -217,6 +217,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     std::uint64_t rendered_seq_ = 0;
     std::uint64_t config_epoch_ = 0;
     bool use_surrounding_ = false;
+    bool retry_surrounding_ = false;
     bool full_width_digits_ = false, full_width_symbols_ = false;
     bool full_width_ = false, chinese_punctuation_ = true;
     UINT history_characters_ = 128;
@@ -225,6 +226,10 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     bool ui_allowed_ = true, pending_ = false, poll_queued_ = false, failed_ = false;
     bool config_queued_ = false, classes_owned_ = false;
     std::wstring preedit_;
+    struct UnconfirmedCommit {
+        std::wstring text;
+        bool at_document_start=false;
+    } unconfirmed_commit_;
     std::vector<Candidate> candidates_;
     std::vector<UINT> host_pages_;
     UINT selection_ = 0, page_ = 0, page_size_ = 5;
@@ -269,7 +274,8 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         if (!session_.empty()) enqueue(request("close"));
         GUID id{}; CoCreateGuid(&id); wchar_t text[40]{}; StringFromGUID2(id,text,40);
         session_=utf8(text); ++epoch_; seq_=key_seq_=applied_seq_=generation_=candidate_generation_=rendered_seq_=0;
-        active_=false; failed_=false; poll_queued_=false; outstanding_.clear(); recovery_.clear();
+        active_=false; failed_=false; poll_queued_=false; retry_surrounding_=false; outstanding_.clear(); recovery_.clear();
+        unconfirmed_commit_={};
         caret_valid_=false; candidate_cells_.clear();
     }
     HRESULT end(TfEditCookie cookie, bool cancel) {
@@ -346,14 +352,38 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         if (popup_ && owner) SetWindowLongPtrW(popup_,GWLP_HWNDPARENT,reinterpret_cast<LONG_PTR>(owner));
         caret_=next; caret_valid_=true; return true;
     }
+    bool can_read_surrounding(const TF_STATUS& status) const {
+        return !(activation_&TF_TMAE_CONSOLE) && !(status.dwStaticFlags&TF_SS_TRANSITORY) &&
+            use_surrounding_ && history_characters_ && key_seq_<=rendered_seq_;
+    }
+    void read_surrounding(TfEditCookie cookie, ITfRange* selection, Json& value) {
+        // The composition start excludes uncommitted pinyin from the prefix.
+        ComPtr<ITfRange> range=selection;
+        if (composition_ && FAILED(composition_->GetRange(&range))) return;
+        if (!range || FAILED(range->Collapse(cookie,TF_ANCHOR_START))) return;
+        ComPtr<ITfRange> prefix;
+        if (FAILED(range->Clone(&prefix))) return;
+        const auto units=history_characters_*2+1;
+        LONG moved{};
+        if (FAILED(prefix->ShiftStart(cookie,-static_cast<LONG>(units),&moved,nullptr))) return;
+        std::vector<wchar_t> buffer(units+1);
+        ULONG length{};
+        if (FAILED(prefix->GetText(cookie,0,buffer.data(),units,&length))) return;
+
+        std::wstring text(buffer.data(),length);
+        if (!text.empty() && text.front()>=0xdc00 && text.front()<=0xdfff) text.erase(text.begin());
+        if (!text.empty() && text.back()>=0xd800 && text.back()<=0xdbff) text.pop_back();
+        std::size_t start=text.size(); UINT characters=0;
+        while (start && characters<history_characters_) { --start; if (text[start]>=0xdc00 && text[start]<=0xdfff && start && text[start-1]>=0xd800 && text[start-1]<=0xdbff) --start; ++characters; }
+        text.erase(0,start);
+        value["surrounding"]=utf8(text); value["context_valid"]=true;
+    }
     bool snapshot(ITfContext* context, Json& value) {
         TF_STATUS status{};
         if (!context || FAILED(context->GetStatus(&status)) || (status.dwDynamicFlags&TF_SD_READONLY) ||
             compartment(context,GUID_COMPARTMENT_KEYBOARD_DISABLED) || compartment(context,GUID_COMPARTMENT_EMPTYCONTEXT)) return false;
-        // Console/transitory documents only own the current composition. They
-        // cannot provide a durable document prefix after text is committed.
-        const bool context_disabled=(status.dwStaticFlags&TF_SS_TRANSITORY) || (activation_&TF_TMAE_CONSOLE);
-        value["context_disabled"]=context_disabled;
+        // Transitory GUI documents can still use this session's own commits.
+        value["context_disabled"]=(activation_&TF_TMAE_CONSOLE)!=0;
         bool permitted=false;
         auto hr=edit(context,TF_ES_SYNC|TF_ES_READ,[&](TfEditCookie cookie) {
             value["sensitive"]=sensitive(context,cookie);
@@ -364,28 +394,19 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
             ComPtr<ITfContextView> view;
             if (SUCCEEDED(context->GetActiveView(&view))) locate_caret(view.Get(),cookie,range.Get());
             permitted=true;
-            if (context_disabled || !use_surrounding_ || !history_characters_ || key_seq_>rendered_seq_) return S_OK;
-            // Read only the left prefix before our composition, never the full document.
-            if (composition_ && FAILED(composition_->GetRange(&range))) return S_OK;
-            if (FAILED(range->Collapse(cookie,TF_ANCHOR_START))) return S_OK;
-            ComPtr<ITfRange> prefix; if (FAILED(range->Clone(&prefix))) return S_OK;
-            const auto units=history_characters_*2+1;
-            LONG moved{}; if (FAILED(prefix->ShiftStart(cookie,-static_cast<LONG>(units),&moved,nullptr))) return S_OK;
-            std::vector<wchar_t> buffer(units+1); ULONG length{};
-            if (SUCCEEDED(prefix->GetText(cookie,0,buffer.data(),units,&length))) {
-                std::wstring text(buffer.data(),length);
-                if (!text.empty() && text.front()>=0xdc00 && text.front()<=0xdfff) text.erase(text.begin());
-                if (!text.empty() && text.back()>=0xd800 && text.back()<=0xdbff) text.pop_back();
-                std::size_t start=text.size(); UINT characters=0;
-                while (start && characters<history_characters_) { --start; if (text[start]>=0xdc00 && text[start]<=0xdfff && start && text[start-1]>=0xd800 && text[start-1]<=0xdbff) --start; ++characters; }
-                text.erase(0,start);
-                value["surrounding"]=utf8(text); value["context_valid"]=true;
-            }
+            if (can_read_surrounding(status)) read_surrounding(cookie,range.Get(),value);
             return S_OK;
         });
         return SUCCEEDED(hr) && permitted;
     }
+    bool starts_document(TfEditCookie cookie,ITfRange* range) {
+        ComPtr<ITfRange> start;
+        LONG difference{};
+        return SUCCEEDED(context_->GetStart(cookie,&start)) &&
+            SUCCEEDED(range->CompareStart(cookie,start.Get(),TF_ANCHOR_START,&difference)) && difference==0;
+    }
     HRESULT render(TfEditCookie cookie, const Json& value) {
+        unconfirmed_commit_={};
         if (sensitive(context_.Get(),cookie)) { end(cookie,true); hide(); rotate(); preedit_.clear(); return S_OK; }
         const auto commit=wide(value.value("commit",std::string{}));
         const auto preedit=wide(value.value("preedit",std::string{}));
@@ -398,15 +419,19 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
             range.Attach(selected.range);
         }
         if (!commit.empty()) {
+            const auto back=std::clamp(value.value("commit_cursor_back",0),0,static_cast<int>(commit.size()));
+            const bool track_commit=preedit.empty() && back==0 && use_surrounding_ && !(activation_&TF_TMAE_CONSOLE);
+            const bool at_document_start=track_commit && starts_document(cookie,range.Get());
             auto hr=range->SetText(cookie,0,commit.data(),static_cast<LONG>(commit.size()));
             if (FAILED(hr)) return hr;
             end(cookie,false); range->Collapse(cookie,TF_ANCHOR_END);
-            const auto back=std::clamp(value.value("commit_cursor_back",0),0,static_cast<int>(commit.size()));
             if (back) {
                 LONG moved{}; const auto cursor=utf16_boundary(commit,commit.size()-back);
                 range->ShiftStart(cookie,-static_cast<LONG>(commit.size()-cursor),&moved,nullptr); range->Collapse(cookie,TF_ANCHOR_START);
             }
-            TF_SELECTION selected{range.Get(),{TF_AE_NONE,FALSE}}; context_->SetSelection(cookie,1,&selected);
+            TF_SELECTION selected{range.Get(),{TF_AE_NONE,FALSE}};
+            if (SUCCEEDED(context_->SetSelection(cookie,1,&selected)) && track_commit)
+                unconfirmed_commit_={commit,at_document_start};
         }
         if (!preedit.empty()) {
             if (!composition_) {
@@ -532,8 +557,8 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
             }
             return;
         }
-        poll_queued_=false;
         if (value.value("session",std::string{})!=session_) return;
+        if (value.value("_op",std::string{})=="poll") poll_queued_=false;
         use_surrounding_=value.value("use_surrounding",use_surrounding_);
         full_width_digits_=value.value("full_width_digits",full_width_digits_); full_width_symbols_=value.value("full_width_symbols",full_width_symbols_);
         full_width_=value.value("full_width",full_width_); chinese_punctuation_=value.value("chinese_punctuation",chinese_punctuation_);
@@ -912,7 +937,9 @@ public:
         if (candidate_action && !candidates_.empty()) value["candidate_generation"]=candidate_generation_;
         value["virtual_key"]=static_cast<std::uint64_t>(vk); value["key_flags"]=static_cast<std::uint64_t>(flags);
         const auto sequence=value["seq"].get<std::uint64_t>();
+        const bool retry_surrounding=!value.value("context_valid",false) && !value.value("sensitive",false);
         if (!enqueue(std::move(value))) return S_OK;
+        retry_surrounding_=retry_surrounding;
         key_seq_=sequence;
         outstanding_.emplace_back(key_seq_,key);
         if (key.size()==1 && key[0]>='a' && key[0]<='z') { active_=true; recovery_+=wide(key); }
@@ -947,15 +974,59 @@ public:
     HRESULT STDMETHODCALLTYPE OnPopContext(ITfContext* context) override { if (context_.Get()==context) { ComPtr<ITfDocumentMgr> doc; ComPtr<ITfContext> top; if (mgr_) mgr_->GetFocus(&doc); if (doc) doc->GetTop(&top); focus_context(top.Get()==context?nullptr:top.Get()); } return S_OK; }
     HRESULT STDMETHODCALLTYPE OnSetThreadFocus() override { focused_=true; update_mode(); return S_OK; }
     HRESULT STDMETHODCALLTYPE OnKillThreadFocus() override { focused_=false; notify_mode(); if (mode_popup_) ShowWindow(mode_popup_,SW_HIDE); cancel(); return S_OK; }
-    HRESULT STDMETHODCALLTYPE OnEndEdit(ITfContext* context,TfEditCookie,ITfEditRecord* record) override {
+    bool matches_commit_notification(ITfContext* context,TfEditCookie cookie,ITfRange* changed,const UnconfirmedCommit& commit) {
+        if (commit.text.empty() || !use_surrounding_ || sensitive(context,cookie)) return false;
+        TF_SELECTION selected{};
+        ULONG count{};
+        if (FAILED(context->GetSelection(cookie,TF_DEFAULT_SELECTION,1,&selected,&count)) || !count) return false;
+        ComPtr<ITfRange> caret;
+        caret.Attach(selected.range);
+        BOOL collapsed{};
+        LONG difference{};
+        if (FAILED(caret->IsEmpty(cookie,&collapsed)) || !collapsed ||
+            FAILED(changed->CompareEnd(cookie,caret.Get(),TF_ANCHOR_START,&difference))) return false;
+        auto* prefix=changed;
+        ComPtr<ITfRange> start;
+        if (difference) {
+            // Some hosts report a different span after syncing the first commit.
+            // In this case the full prefix at the caret must be the committed text.
+            if (!commit.at_document_start || FAILED(context->GetStart(cookie,&start)) ||
+                FAILED(start->ShiftEndToRange(cookie,caret.Get(),TF_ANCHOR_START))) return false;
+            prefix=start.Get();
+        }
+        std::wstring text(commit.text.size()+1,L'\0');
+        ULONG units{};
+        return SUCCEEDED(prefix->GetText(cookie,0,text.data(),static_cast<ULONG>(text.size()),&units)) &&
+            std::wstring_view(text.data(),units)==commit.text;
+    }
+    HRESULT STDMETHODCALLTYPE OnEndEdit(ITfContext* context,TfEditCookie cookie,ITfEditRecord* record) override {
         if (context!=context_.Get()) return S_OK;
         BOOL own{};
-        if (SUCCEEDED(context->InWriteSession(client_,&own)) && own) return S_OK;
+        if (SUCCEEDED(context->InWriteSession(client_,&own)) && own) {
+            if (!retry_surrounding_ || !composition_ || poll_queued_ || key_seq_>rendered_seq_) return S_OK;
+            retry_surrounding_=false;
+            TF_STATUS status{};
+            if (SUCCEEDED(context->GetStatus(&status)) && can_read_surrounding(status) && !sensitive(context,cookie)) {
+                // A missed key snapshot can be refreshed even when inference is idle.
+                auto poll=request("poll");
+                read_surrounding(cookie,nullptr,poll);
+                if (poll.value("context_valid",false)) poll_queued_=enqueue(std::move(poll));
+            }
+            return S_OK;
+        }
         BOOL selection_changed{}; record->GetSelectionStatus(&selection_changed);
         ComPtr<IEnumTfRanges> changed; ComPtr<ITfRange> range; ULONG count{};
         bool text_changed=SUCCEEDED(record->GetTextAndPropertyUpdates(TF_GTP_INCL_TEXT,nullptr,0,&changed)) &&
             changed && SUCCEEDED(changed->Next(1,&range,&count)) && count;
-        if (selection_changed || text_changed) cancel();
+        if (!selection_changed && !text_changed) return S_OK;
+        const auto commit=std::exchange(unconfirmed_commit_,{});
+        if (text_changed && !selection_changed && !composition_ && key_seq_<=rendered_seq_ &&
+            matches_commit_notification(context,cookie,range.Get(),commit)) {
+            ComPtr<ITfRange> extra;
+            // A host may report the same committed text again after synchronizing its editor.
+            if (SUCCEEDED(changed->Next(1,&extra,&count)) && count==0) return S_OK;
+        }
+        cancel();
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnLayoutChange(ITfContext* context,TfLayoutCode code,ITfContextView* view) override {
