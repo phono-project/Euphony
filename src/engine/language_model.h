@@ -18,7 +18,7 @@ public:
     State contextState(std::string_view text) const;
     bool known(std::string_view word) const;
     double unigram(std::string_view word) const;
-    double score(const State& input, std::string_view word, State& output) const;
+    double score(const State& input, std::string_view word, State& output, unsigned* matchedOrder = nullptr) const;
     // A learned phrase may not be a single LM token. Decode its known words
     // instead of assigning the entire phrase one unknown-word probability.
     double scoreText(const State& input, std::string_view text, State& output) const;

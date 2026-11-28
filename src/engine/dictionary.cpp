@@ -4,6 +4,7 @@
 #include <cmath>
 #include <fstream>
 #include <iomanip>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <unordered_set>
@@ -314,7 +315,6 @@ std::vector<DictionaryCandidate> Dictionary::lookup(std::string_view raw, size_t
     auto result = matches(raw, true, constrained ? 0 : limit, languageModel_ ? &context : nullptr, unigramOnly);
     std::erase_if(result,[&](const auto& word){return !compatible(word,0);});
     if (unigramOnly) return result;
-    // Compose dictionary words when there is no whole phrase in the lexicon.
     // A small beam gives an immediate fallback while the model runs.
     if (!languageModel_ && !result.empty() && result.front().complete) {
         if (result.size()>limit) result.resize(limit);
@@ -354,8 +354,52 @@ std::vector<DictionaryCandidate> Dictionary::lookup(std::string_view raw, size_t
         }
     }
     std::vector<DictionaryCandidate> combined;
-    for (const auto& beam : beams.back())
-        if (beam.words > 1) combined.push_back({beam.text, beam.pinyin, raw.size(), beam.score, true, beam.predictive});
+    const bool shortInput = languageModel_ && cost[0] == 2;
+    const auto exact = [&](const auto& candidate) {
+        return candidate.complete && !candidate.predictive && candidate.consumed == raw.size();
+    };
+    std::optional<double> bestExact;
+    if (shortInput) {
+        for (const auto& candidate : result)
+            if (exact(candidate) && (!bestExact || candidate.score > *bestExact)) bestExact = candidate.score;
+    }
+    size_t novelCount = 0;
+    std::optional<DictionaryCandidate> unknownFallback;
+    for (const auto& beam : beams.back()) {
+        if (beam.words < 2) continue;
+        DictionaryCandidate candidate{beam.text, beam.pinyin, raw.size(), beam.score, true, beam.predictive};
+        if (shortInput) {
+            if (beam.predictive || utf8Tail(beam.text, 2) != beam.text) continue;
+            // Keep alternative scoring for an attested word without spending
+            // a slot on it. For a new combination, protect the word list.
+            const bool attested = std::any_of(result.begin(), result.end(), [&](const auto& word) {
+                return exact(word) && word.text == beam.text && word.pinyin == beam.pinyin;
+            });
+            if (!attested) {
+                if (novelCount >= (bestExact ? 1u : 2u)) continue;
+                const auto last = utf8Tail(beam.text, 1);
+                const std::string_view first(beam.text.data(), beam.text.size() - last.size());
+                if (!languageModel_->known(first) || !languageModel_->known(last)) {
+                    if (!bestExact && !unknownFallback) unknownFallback = std::move(candidate);
+                    continue;
+                }
+                if (bestExact) {
+                    // The phrase must be competitive and its final transition
+                    // must use a bigram or trigram, including with prior text.
+                    constexpr double maxShortPhraseGap = 1.5; // log10 probability
+                    if (beam.score < *bestExact - maxShortPhraseGap) continue;
+                    LanguageModel::State firstState, lastState;
+                    languageModel_->score(context, first, firstState);
+                    unsigned matchedOrder = 0;
+                    languageModel_->score(firstState, last, lastState, &matchedOrder);
+                    if (matchedOrder < 2) continue;
+                }
+                ++novelCount;
+            }
+        }
+        combined.push_back(std::move(candidate));
+    }
+    if (!novelCount && unknownFallback) combined.push_back(std::move(*unknownFallback));
     result.insert(result.begin(),combined.begin(),combined.end());
     std::stable_sort(result.begin(), result.end(), [this](const auto& a, const auto& b) {
         if (priority(a) != priority(b)) return priority(a) > priority(b);

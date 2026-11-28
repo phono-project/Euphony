@@ -461,6 +461,31 @@ int main() {
             check(!incomplete.empty() && incomplete[0].text=="你好","completion extends only the last entered syllable");
             for(const auto& proposal:incomplete)check(proposal.text!="你好吗","completion does not invent another syllable");
         }
+        {
+            auto path = temp / "short-combinations.tsv";
+            { std::ofstream out(path); out << "乱码\tluan'ma\t0\n乱\tluan\t0\n吗\tma\t0\n马\tma\t0\n麻\tma\t0\n"
+                "你\tni\t0\n好\thao\t0\n号\thao\t0\n毫\thao\t0\n倪\tni\t0\n"; }
+            auto arpa = temp / "short-combinations.arpa";
+            { std::ofstream out(arpa); out << "\\data\\\nngram 1=12\nngram 2=3\n\n\\1-grams:\n"
+                "-8\t<unk>\t0\n-1\t<s>\t0\n-1\t</s>\t0\n-3\t乱码\t0\n-2\t乱\t0\n-2\t吗\t0\n"
+                "-1\t马\t0\n-1.5\t麻\t0\n-1\t你\t0\n-1\t好\t0\n-1.5\t号\t0\n-2\t毫\t0\n"
+                "\n\\2-grams:\n-1\t乱 吗\n-4\t乱 马\n-1\t你 好\n\n\\end\\\n"; }
+            Dictionary dictionary(path);
+            dictionary.setLanguageModel(std::make_shared<LanguageModel>(arpa));
+            const auto has = [](const auto& candidates, std::string_view text, bool complete) {
+                return std::any_of(candidates.begin(), candidates.end(), [&](const auto& candidate) {
+                    return candidate.text == text && candidate.complete == complete;
+                });
+            };
+            const auto withWord = dictionary.lookup("luan'ma");
+            check(has(withWord,"乱码",true) && has(withWord,"乱吗",true), "short fallback keeps exact words and supported combinations");
+            check(!has(withWord,"乱麻",true) && !has(withWord,"乱马",true), "short fallback filters unigram-only and low-scoring combinations");
+            const auto withoutWord = dictionary.lookup("ni'hao");
+            check(std::count_if(withoutWord.begin(),withoutWord.end(),[](const auto& candidate) { return candidate.complete; }) == 2,
+                "short fallback keeps only two combinations without an exact word");
+            check(has(withoutWord,"你好",true) && has(withoutWord,"你",false) && !has(withoutWord,"倪好",true),
+                "short fallback keeps a split option alongside combinations of known characters");
+        }
         for (const auto& mode : {"pinyin", "shuangpin"}) for (bool enabled : {false,true}) for (bool first : {false,true}) {
             const auto directory=temp/(std::string("user-options-")+mode+(enabled?"-on":"-off")+(first?"-first":"-after"));
             Dictionary personal(fixture);personal.learn("ni'hao'ma","倪好嘛");personal.saveLearning(directory/"learning.json");

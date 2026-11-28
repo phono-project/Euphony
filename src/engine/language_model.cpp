@@ -83,11 +83,18 @@ bool LanguageModel::known(std::string_view word) const {
     const auto& vocabulary = impl_->model->BaseVocabulary();
     return vocabulary.Index(StringPiece(word.data(), word.size())) != vocabulary.NotFound();
 }
-double LanguageModel::score(const State& input, std::string_view word, State& output) const {
+double LanguageModel::score(const State& input, std::string_view word, State& output, unsigned* matchedOrder) const {
     const auto& vocabulary = impl_->model->BaseVocabulary();
     const auto index = vocabulary.Index(StringPiece(word.data(), word.size()));
     auto next = impl_->allocate();
-    const double result = impl_->model->BaseScore(input.storage.data(), index, next.storage.data());
+    double result;
+    if (matchedOrder) {
+        const auto detail = impl_->model->BaseFullScore(input.storage.data(), index, next.storage.data());
+        result = detail.prob;
+        *matchedOrder = detail.ngram_length;
+    } else {
+        result = impl_->model->BaseScore(input.storage.data(), index, next.storage.data());
+    }
     output = std::move(next);
     // Match libime's additional unknown-token penalty, 1 / 60,000,000.
     return result + (index == vocabulary.NotFound() ? std::log10(1.0 / 60000000.0) : 0.0);
