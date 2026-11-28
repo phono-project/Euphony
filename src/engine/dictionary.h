@@ -11,7 +11,7 @@ namespace euphony {
 class EnglishDictionary {
 public:
     explicit EnglishDictionary(const std::filesystem::path& path);
-    std::vector<std::string> lookup(std::string_view input, size_t limit = 5, size_t maxDistance = 1) const;
+    std::vector<std::string> lookup(std::string_view input, size_t limit = 5, size_t maxDistance = 1, size_t minWordLength = 1) const;
     size_t size() const { return words_.size(); }
 private:
     struct Word { std::string text; uint64_t frequency; size_t pivotDistance = 0; };

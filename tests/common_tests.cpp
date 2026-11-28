@@ -13,7 +13,7 @@ int main() {
         auto config = euphony::default_config();
         euphony::validate_config(config);
         if (config.contains("core_library")) throw std::runtime_error("Core library must not be configurable");
-        if (config["english_max_distance"]!=1 || config["english_min_letters"]!=4 || config["english_words_first"]!=true || config["english_candidate_color"]!="#FFF2C6") throw std::runtime_error("English defaults incorrect");
+        if (config["english_max_distance"]!=1 || config["english_min_letters"]!=6 || config["english_words_first"]!=true || config["english_candidate_color"]!="#FFF2C6") throw std::runtime_error("English defaults incorrect");
         if (config["full_width_digits"]!=false || config["full_width_symbols"]!=false) throw std::runtime_error("Digits and functional symbols must default to half-width");
         if (config["theme"] != "system" || config["dark_background_color"] != "#282828") throw std::runtime_error("Theme defaults incorrect");
         if (config["show_preedit"] != false) throw std::runtime_error("Preedit must default to hidden");

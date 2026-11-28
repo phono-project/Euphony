@@ -177,9 +177,9 @@ struct Engine::Impl {
     }
     void mergeCandidates(State& state, const std::vector<Candidate>& models = {}) {
         std::vector<Candidate> before, after, english;
-        if (englishDictionary && state.cursor==state.raw.size() &&
-            state.raw.size()>=static_cast<size_t>(config.value("english_min_letters",4))) {
-            for (const auto& word:englishDictionary->lookup(state.raw,5,static_cast<size_t>(config.value("english_max_distance",1))))
+        const auto englishMin=static_cast<size_t>(config.value("english_min_letters",6));
+        if (englishDictionary && state.cursor==state.raw.size() && state.raw.size()>=englishMin) {
+            for (const auto& word:englishDictionary->lookup(state.raw,5,static_cast<size_t>(config.value("english_max_distance",1)),englishMin))
                 english.push_back({word,word,{},false,state.raw.size(),{},false,false,true});
         }
         // Providers append in this order within each side of the model list.

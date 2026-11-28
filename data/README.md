@@ -50,7 +50,7 @@ The combined data is distributed under CC BY-SA 4.0; license texts are in
 `data/licenses/ENGLISH-WORDS-UNLICENSE.txt` and `data/licenses/CC-BY-SA-4.0.txt`.
 
 English matching uses the original ASCII input in both pinyin and shuangpin modes.
-The default minimum is 4 letters. A word is eligible only when its full-word
+Both input and candidate words default to a minimum of 6 letters. A word is eligible only when its full-word
 Levenshtein distance from the original input is at most `english_max_distance`
 (default 1; 0 accepts exact words only). Insertions, deletions and substitutions
 cost one edit each; a transposition costs two. Exact words rank first, and other

@@ -65,11 +65,11 @@ EnglishDictionary::EnglishDictionary(const std::filesystem::path& path) {
         buckets_.push_back(bucket);begin=end;
     }
 }
-std::vector<std::string> EnglishDictionary::lookup(std::string_view input,size_t limit,size_t maxDistance) const {
+std::vector<std::string> EnglishDictionary::lookup(std::string_view input,size_t limit,size_t maxDistance,size_t minWordLength) const {
     if (input.empty() || input.find_first_not_of("abcdefghijklmnopqrstuvwxyz")!=input.npos || !limit) return {};
     // The greatest possible edit distance is the longer word's length.
     maxDistance=std::min(maxDistance,std::max(input.size(),words_.back().text.size()));
-    const auto minLength=input.size()>maxDistance?input.size()-maxDistance:0;
+    const auto minLength=std::max(minWordLength,input.size()>maxDistance?input.size()-maxDistance:0);
     auto first=std::lower_bound(buckets_.begin(),buckets_.end(),minLength,[&](const auto& bucket,size_t length) {
         return words_[bucket.begin].text.size()<length;
     });

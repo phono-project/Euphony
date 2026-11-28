@@ -609,13 +609,26 @@ int main() {
             check(words.lookup("helloworld",0,1).empty(),"zero result limit stays empty");
             check(words.lookup("hallo")==std::vector<std::string>{"hello"},"one substitution is accepted at the inclusive distance boundary");
             check(words.lookup("helllo")==std::vector<std::string>{"hello"},"one deletion is accepted");
+            check(words.lookup("helllo",5,1,6).empty(),"words below the minimum length are excluded even within the edit distance");
             check(words.lookup("hell")==std::vector<std::string>{"hello"},"one insertion is accepted");
             check(words.lookup("hlelo").empty(),"transposition counts as two Levenshtein edits");
             for(int threshold:{0,1}) {
-                auto settings=config;settings["english_dictionary_path"]=englishFile.string();settings["english_max_distance"]=threshold;settings["user_directory"]="";
+                auto settings=config;settings["english_dictionary_path"]=englishFile.string();settings["english_min_letters"]=4;settings["english_max_distance"]=threshold;settings["user_directory"]="";
                 Engine filtered(settings);Client client{filtered,"distance-setting"};auto answer=client.type("hallo");
                 const bool matched=std::any_of(answer["candidates"].begin(),answer["candidates"].end(),[](const auto& c){return c["english"]==true;});
                 check(matched==(threshold==1),"engine applies the configured English edit distance");
+            }
+            {
+                auto settings=config;settings["english_dictionary_path"]=englishFile.string();settings["user_directory"]="";
+                Engine defaults(settings);Client client{defaults,"english-default-minimum"};
+                auto answer=client.type("nihao");
+                check(std::none_of(answer["candidates"].begin(),answer["candidates"].end(),[](const auto& c){return c["english"]==true;}),
+                    "default English matching waits for six letters");
+                answer=client.type("m");
+                check(answer["candidates"][0]["text"]=="nihaoma" && answer["candidates"][0]["english"]==true,
+                    "a long English word within the distance is recalled");
+                check(std::none_of(answer["candidates"].begin(),answer["candidates"].end(),[](const auto& c){return c["english"]==true && c["text"]=="nihao";}),
+                    "a shorter word at the same distance is excluded");
             }
             auto directory=temp/"english-learning";std::filesystem::create_directories(directory);
             Dictionary personal(fixture);personal.learn("ni'hao","倪好");personal.saveLearning(directory/"learning.json");
@@ -626,7 +639,7 @@ int main() {
             for(bool userFirst:{false,true}) for(bool englishFirst:{false,true}) {
                 auto settings=config;settings["model_enabled"]=true;settings["model_directory"]=temp.string();
                 settings["user_directory"]=directory.string();settings["learning"]=false;
-                settings["english_dictionary_path"]=englishFile.string();settings["english_max_distance"]=2;settings["user_words_first"]=userFirst;settings["english_words_first"]=englishFirst;
+                settings["english_dictionary_path"]=englishFile.string();settings["english_min_letters"]=4;settings["english_max_distance"]=2;settings["user_words_first"]=userFirst;settings["english_words_first"]=englishFirst;
                 Engine engine(settings,[](const Request&){Result result;result.ready=true;result.candidates={"模型词","模型二"};return result;});
                 Client client{engine,"placement"};auto answer=wait(client,client.type("nihao"));
                 std::vector<std::string> expected;

@@ -21,7 +21,7 @@ nlohmann::json default_config() {
     std::filesystem::path model;
     return {{"schema_version", 1}, {"model_directory", path_string(model)},
         {"dictionary_path", path_string(bin / L"data/libime.tsv")},
-        {"english_dictionary_path", path_string(bin / L"data/english.tsv")}, {"english_min_letters",4}, {"english_max_distance",1}, {"english_words_first",true},
+        {"english_dictionary_path", path_string(bin / L"data/english.tsv")}, {"english_min_letters",6}, {"english_max_distance",1}, {"english_words_first",true},
         {"candidate_source_priority", {"model","user","english"}},
         {"english_candidate_color","#FFF2C6"}, {"dark_english_candidate_color","#514627"}, {"language_model_path", path_string(bin / L"data/zh_CN.lm")},
         {"prefer_unigram_single_syllable", true}, {"model_in_split_mode", true}, {"user_words_exact_only", true}, {"user_words_enabled", true}, {"user_words_first", true},
