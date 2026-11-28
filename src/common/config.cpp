@@ -24,7 +24,7 @@ nlohmann::json default_config() {
         {"english_dictionary_path", path_string(bin / L"data/english.tsv")}, {"english_min_letters",4}, {"english_max_distance",1}, {"english_words_first",true},
         {"candidate_source_priority", {"model","user","english"}},
         {"english_candidate_color","#FFF2C6"}, {"dark_english_candidate_color","#514627"}, {"language_model_path", path_string(bin / L"data/zh_CN.lm")},
-        {"prefer_unigram_single_syllable", true}, {"user_words_exact_only", true}, {"user_words_enabled", true}, {"user_words_first", true},
+        {"prefer_unigram_single_syllable", true}, {"model_in_split_mode", true}, {"user_words_exact_only", true}, {"user_words_enabled", true}, {"user_words_first", true},
         {"input_mode", "pinyin"}, {"shuangpin_scheme", "xiaohe"},
         {"theme", "system"}, {"background_color", "#FAFBFF"}, {"dark_background_color", "#282828"}, {"dark_model_candidate_color", "#204532"}, {"dark_user_candidate_color", "#442D50"}, {"show_preedit", false}, {"page_size", 5}, {"candidate_layout", "vertical"}, {"model_candidate_color", "#DFF2E5"}, {"user_candidate_color", "#FBE4EC"}, {"model_enabled", true}, {"use_surrounding", true}, {"history_characters", 256},
         {"learning", true}, {"chinese_punctuation", true}, {"full_width", false}, {"full_width_digits", false}, {"full_width_symbols", false}, {"invalid_input", "pass"}, {"context_slots", 4}, {"user_directory", path_string(user_directory())},
@@ -42,7 +42,7 @@ void validate_config(const nlohmann::json& c) {
         if (value.find('\0') != std::string::npos || value.size() > 32767) throw std::runtime_error("Invalid path");
         if (!value.empty() && !std::filesystem::path(wide(value)).is_absolute()) throw std::runtime_error(std::string(key) + " must be absolute");
     }
-    for (const char* key : {"model_enabled", "use_surrounding", "learning", "chinese_punctuation", "full_width", "full_width_digits", "full_width_symbols", "prefer_unigram_single_syllable", "user_words_exact_only", "user_words_enabled", "user_words_first", "english_words_first", "show_preedit"})
+    for (const char* key : {"model_enabled", "model_in_split_mode", "use_surrounding", "learning", "chinese_punctuation", "full_width", "full_width_digits", "full_width_symbols", "prefer_unigram_single_syllable", "user_words_exact_only", "user_words_enabled", "user_words_first", "english_words_first", "show_preedit"})
         if (!c.contains(key) || !c[key].is_boolean()) throw std::runtime_error(std::string(key) + " must be boolean");
     if (!c.contains("candidate_source_priority") || !c["candidate_source_priority"].is_array() || c["candidate_source_priority"].size()!=3)
         throw std::runtime_error("Invalid candidate source priority");

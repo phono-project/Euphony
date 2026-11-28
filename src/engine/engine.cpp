@@ -353,7 +353,7 @@ struct Engine::Impl {
         if (!all.empty()) preferShuangpinReading(*converted, all.front().pinyin);
         return all;
     }
-    void update(const std::string& session, State& state, bool infer = true) {
+    void update(const std::string& session, State& state) {
         cancel(state);
         ++state.generation;
         auto previous=candidateSnapshot(state);
@@ -382,11 +382,12 @@ struct Engine::Impl {
         candidateIdentity(state,previous);
         if (!dictionaryError.empty()) state.error = dictionaryError;
         const auto maxChars = config.value("engine", json::object()).value("tokenizer", json::object()).value("max_pinyin_chars", 128);
-        if (!infer || unigramOnly || !config.value("model_enabled", true) || state.raw.empty() || state.sensitive ||
-            !state.selected.empty() || state.cursor != state.raw.size() || state.raw.size() > static_cast<size_t>(maxChars)) return;
+        if (unigramOnly || !config.value("model_enabled", true) || state.raw.empty() || state.sensitive ||
+            (!state.selected.empty() && !config.value("model_in_split_mode", true)) ||
+            state.cursor != state.raw.size() || state.raw.size() > static_cast<size_t>(maxChars)) return;
         if (config.value("model_directory", "").empty()) { state.error = modelError; return; }
         Request request;
-        request.contextId = state.id; request.pinyin = state.raw; request.history = state.history;
+        request.contextId = state.id; request.pinyin = state.raw; request.history = state.history + state.selectedText();
         request.settings = coreSettings();
         request.invalidPolicy = config.value("invalid_input", "pass") == "delete" ? InvalidInputPolicy::Delete : InvalidInputPolicy::PassThrough;
         if (config.value("input_mode", "pinyin") == "shuangpin" && shuangpin) {
@@ -445,7 +446,7 @@ struct Engine::Impl {
             }
             commit(state, output, sentence);
         }
-        else update(session, state, false);
+        else update(session, state);
         return true;
     }
     void unselect(State& state) {

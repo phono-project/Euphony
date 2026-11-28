@@ -28,6 +28,10 @@ For Releases or manual runs with `release_checks` selected, CI runs `pixi run py
 
 Dictionary candidates return first, followed asynchronously by model candidates. Once the user starts browsing, the list stops updating for that composition. The default `prefer_unigram_single_syllable` option prefers KenLM single-character frequency for one complete syllable without context. Contextual input, continuous pinyin, or disabling the option uses the model. If KenLM is unavailable, the usual candidate generation path applies. Dictionary candidates remain available if the model is unconfigured, disabled, or fails to load.
 
+拆词时默认继续调用 Phono，已选文字作为剩余拼音的上文。可在设置中关闭「拆词时继续使用 Phono 模型」。
+
+By default, Phono uses the selected text as context to generate candidates for the remaining pinyin in split mode. This can be turned off in settings.
+
 ## 验证范围 / Validation scope
 
 测试包括日常检查、安装器生命周期、发布验证和桌面交互，均复用本仓库脚本。日常与桌面验证使用隔离用户配置和管道；安装器检查在一次性 runner 上注册并卸载输入法。模型通过参数或环境变量传入。

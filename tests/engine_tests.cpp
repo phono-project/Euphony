@@ -60,6 +60,37 @@ int main() {
             {"learning",true},{"user_directory",temp.string()},{"page_size",3},{"history_characters",32},
             {"engine",{{"schema_version","1.0"},{"tokenizer",{{"max_pinyin_chars",128}}}}},
             {"context",{{"schema_version","1.0"}}}};
+        for (bool enabled : {true, false}) {
+            auto settings=config;
+            settings["model_enabled"]=true;
+            settings["model_directory"]=temp.string();
+            settings["learning"]=false;
+            if (!enabled) settings["model_in_split_mode"]=false;
+            Engine engine(settings,[](const Request& request) {
+                Result result;
+                result.ready=true;
+                if (request.pinyin=="m" && request.history=="再你") result.candidates={"嘛"};
+                return result;
+            });
+            Client client{engine,"split-model"};
+            client.request("key","n",{{"context_valid",true},{"surrounding","再"}});
+            client.request("key","i");
+            auto answer=client.request("key","m");
+            const auto& list=answer["candidates"];
+            const auto part=std::find_if(list.begin(),list.end(),[](const auto& c){return c["text"]=="你";});
+            check(part!=list.end(),"split model fixture provides a partial candidate");
+            answer=client.request("key","Select",{{"index",part-list.begin()},{"candidate_generation",answer["candidate_generation"]}});
+            check(answer["preedit"]=="你m" && answer["pending"]==enabled,"split mode follows the model setting");
+            if (enabled) {
+                for (int i=0;i<1000 && answer["pending"].get<bool>();++i) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    answer=client.request("poll");
+                }
+                check(answer["candidate_source"]=="phono" && answer["candidates"][0]["text"]=="嘛",
+                    "split inference uses application history and the selected prefix");
+                check(client.request("key","Space")["commit"]=="你嘛","split inference commits the prefix exactly once");
+            }
+        }
         {
             Engine engine(config);
             Client a{engine,"A"}, b{engine,"B"};
