@@ -321,24 +321,39 @@ struct Engine::Impl {
             if (next.size() > 16) next.resize(16);
             spellings = std::move(next);
         }
+        const bool fullyTyped = std::all_of(converted->tokens.begin(), converted->tokens.end(),
+            [](const auto& token) { return token.end - token.begin == 2; });
         std::vector<DictionaryCandidate> all;
-        for (const auto& spelling : spellings) {
-            const auto syllables = splitPinyin(spelling);
-            for (auto candidate : dictionary->lookup(spelling, 64, history, *unigramOnly)) {
-                size_t consumed = 0, accepted = 0;
-                for (const auto& syllable : syllables) {
-                    if (consumed + syllable.size() > candidate.consumed) break;
-                    consumed += syllable.size() + (accepted ? 1 : 0); ++accepted;
+        auto collect = [&](bool onlyUnigram) {
+            for (const auto& spelling : spellings) {
+                const auto syllables = splitPinyin(spelling);
+                for (auto candidate : dictionary->lookup(spelling, 64, history, onlyUnigram)) {
+                    // Completed pairs have already specified their syllables. Reject the
+                    // dictionary's full-pinyin completions and alternate internal splits.
+                    if (fullyTyped && std::string_view(spelling).substr(0, candidate.consumed) != candidate.pinyin)
+                        continue;
+                    if (candidate.complete) {
+                        candidate.consumed = raw.size();
+                    } else {
+                        size_t consumed = 0, accepted = 0;
+                        for (const auto& syllable : syllables) {
+                            const auto end = consumed + (accepted ? 1 : 0) + syllable.size();
+                            if (end > candidate.consumed) break;
+                            consumed = end;
+                            ++accepted;
+                        }
+                        if (!accepted || consumed != candidate.consumed) continue;
+                        candidate.consumed = converted->tokens[accepted - 1].end;
+                        candidate.complete = candidate.consumed == raw.size();
+                    }
+                    all.push_back(std::move(candidate));
                 }
-                // Whole or final-incomplete dictionary proposals consume their
-                // corresponding original pair, not the expanded pinyin bytes.
-                accepted = std::min(accepted, converted->tokens.size());
-                if (candidate.complete) accepted = converted->tokens.size();
-                if (!accepted) continue;
-                candidate.consumed = candidate.complete ? raw.size() : converted->tokens[accepted - 1].end;
-                candidate.complete = candidate.consumed == raw.size();
-                all.push_back(std::move(candidate));
             }
+        };
+        collect(*unigramOnly);
+        if (*unigramOnly && all.empty()) {
+            *unigramOnly = false;
+            collect(false);
         }
         std::stable_sort(all.begin(), all.end(), [this](const auto& a,const auto& b) {
             if (dictionary->priority(a) != dictionary->priority(b)) return dictionary->priority(a) > dictionary->priority(b);
@@ -349,13 +364,6 @@ struct Engine::Impl {
         std::unordered_set<std::string> seen;
         std::erase_if(all,[&](const auto& candidate){ return !seen.insert(candidate.text+"\t"+std::to_string(candidate.consumed)).second; });
         if (all.size() > 64) all.resize(64);
-        if (*unigramOnly && all.empty()) {
-            *unigramOnly = false;
-            for (const auto& spelling : spellings)
-                for (auto candidate : dictionary->lookup(spelling, 64, history)) {
-                    candidate.consumed = raw.size(); candidate.complete = true; all.push_back(std::move(candidate));
-                }
-        }
         if (!all.empty()) preferShuangpinReading(*converted, all.front().pinyin);
         return all;
     }

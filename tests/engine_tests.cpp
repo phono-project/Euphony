@@ -556,6 +556,35 @@ int main() {
             check(profile.convert("lo").tokens[0].alternatives==std::vector<std::string>{"lo","luo"},"shuangpin ambiguity preserved");
         }
         {
+            auto path = temp / "shuangpin-boundaries.tsv";
+            { std::ofstream out(path); out << "语\tyu\t0\n予以\tyu'yi\t0\n语音\tyu'yin\t-1\n"
+                "你\tni\t0\n你好\tni'hao\t0\n咯\tlo\t0\n罗\tluo\t0\n"; }
+            auto settings = config;
+            settings["dictionary_path"] = path.string();
+            settings["input_mode"] = "shuangpin";
+            settings["shuangpin_scheme"] = "xiaohe";
+            settings["learning"] = false;
+            settings["user_words_enabled"] = false;
+            settings["user_directory"] = "";
+            Engine engine(settings);
+            Client yin{engine,"shuangpin-yin"}, yi{engine,"shuangpin-yi"},
+                incomplete{engine,"shuangpin-incomplete"}, ambiguous{engine,"shuangpin-ambiguous"};
+            const auto has = [](const json& reply, std::string_view word, bool continues = false) {
+                return std::any_of(reply["candidates"].begin(), reply["candidates"].end(), [&](const json& candidate) {
+                    return candidate["text"].get_ref<const std::string&>() == word && candidate["continues"] == continues;
+                });
+            };
+            const auto exact = yin.type("yuyb");
+            check(exact["candidates"][0]["text"] == "语音", "a shorter reading cannot consume a complete shuangpin pair");
+            check(!has(exact,"予以") && !has(exact,"予以",true), "shuangpin rejects readings ending inside a pair");
+            check(has(exact,"语",true), "shuangpin keeps prefix candidates at pair boundaries");
+            const auto other = yi.type("yuyi");
+            check(has(other,"予以") && !has(other,"语音"), "shuangpin does not complete a fully typed pair to another syllable");
+            check(has(incomplete.type("nih"),"你好"), "shuangpin still completes an unfinished final pair");
+            const auto both = ambiguous.type("lo");
+            check(has(both,"咯") && has(both,"罗"), "shuangpin keeps both valid readings of an ambiguous pair");
+        }
+        {
             auto settings=config; settings["model_enabled"]=true; settings["model_directory"]=temp.string(); settings["user_directory"]="";
             std::atomic_bool leaked=false;
             Engine engine(settings,[&](const Request& request) { if (!request.history.empty()) leaked=true; Result result;result.ready=true;return result; });
