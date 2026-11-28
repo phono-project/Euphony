@@ -362,7 +362,8 @@ int main() {
         for(const auto& interaction:std::vector<std::string>{"Select","Space","Highlight"}) {
             auto raceConfig=config;raceConfig["model_enabled"]=true;
             raceConfig["model_directory"]=temp.string();
-            raceConfig["user_directory"]="";
+            const auto directory=temp/("shown-list-"+interaction);
+            raceConfig["user_directory"]=directory.string();
             std::atomic_bool release=false;
             Engine engine(raceConfig,[&](const Request& request) {
                 Result result;result.ready=true;
@@ -391,11 +392,60 @@ int main() {
                 selected=client.request("key","Select",{{"index",1},{"candidate_generation",displayedToken}});
             }
             check(selected["commit"]==(interaction=="Space"?"你":"尼"),"an old displayed token selects its original candidate after a same-input model poll");
+            Dictionary remembered(fixture);
+            remembered.loadLearning(directory/"learning.json");
+            check(remembered.frequency("ni",selected["commit"].get<std::string>())==0,
+                "choosing a displayed list from before inference completes does not learn");
             auto next=client.type("ni");
             check(next["candidate_generation"].get<uint64_t>()>newerToken.get<uint64_t>(),"restoring a displayed token never reuses future candidate token IDs");
             const auto oldInputToken=next["candidate_generation"];
             client.request("key","a");
             check(client.request("key","Select",{{"index",0},{"candidate_generation",oldInputToken}})["commit"]=="","old tokens are rejected after the input changes");
+        }
+        {
+            auto settings=config;
+            const auto directory=temp/"early-selection";
+            settings["user_directory"]=directory.string();
+            settings["model_enabled"]=true;
+            settings["model_directory"]=temp.string();
+            std::atomic_bool complete=false;
+            Engine engine(settings,[&](const Request& request) {
+                while (!complete.load() && !request.cancelled->load())
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                Result result;
+                result.ready=true;
+                return result;
+            });
+            Client client{engine,"early-selection"};
+            auto answer=client.type("nim");
+            check(answer["pending"]==true,"early split fixture has pending inference");
+            const auto& list=answer["candidates"];
+            const auto part=std::find_if(list.begin(),list.end(),[](const auto& c){return c["text"]=="你";});
+            check(part!=list.end(),"early split fixture provides a partial candidate");
+            answer=client.request("key","Select",{{"index",part-list.begin()},{"candidate_generation",answer["candidate_generation"]}});
+            check(answer["preedit"]=="你m","early selection still enters split mode");
+            complete.store(true);
+            for (int i=0;i<1000 && answer["pending"].get<bool>();++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                answer=client.request("poll");
+            }
+            check(answer["pending"]==false,"split fixture finishes inference");
+            const auto sentence=client.request("key","Space")["commit"].get<std::string>();
+            check(sentence.starts_with("你") && sentence.size()>std::string_view("你").size(),"early split still commits the full sentence");
+            {
+                std::ifstream saved(directory/"learning.json");
+                check(!saved || json::parse(saved).at("selections").empty(),
+                    "a sentence with an early selected segment is not learned after later inference completes");
+            }
+            Dictionary remembered(fixture);
+            answer=client.type("hao");
+            for (int i=0;i<1000 && answer["pending"].get<bool>();++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                answer=client.request("poll");
+            }
+            check(answer["pending"]==false && client.request("key","Space")["commit"]=="好","a completed dictionary list still commits normally");
+            remembered.loadLearning(directory/"learning.json");
+            check(remembered.frequency("hao","好")==1,"dictionary selections after inference finishes still learn");
         }
         {
             Dictionary combined(fixture);

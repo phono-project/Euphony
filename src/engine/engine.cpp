@@ -25,16 +25,19 @@ struct Candidate {
     bool english = false;
     bool operator==(const Candidate&) const = default;
 };
-struct Selection { std::string source, text, pinyin; };
+struct Selection { std::string source, text, pinyin; bool learnable; };
 struct CandidateSnapshot {
     uint64_t generation = 0;
     size_t selection = 0;
     std::string source;
     std::vector<Candidate> candidates;
+    bool awaitingModel = false;
 };
 struct State {
     uint64_t id = 0, generation = 0, candidateGeneration = 0, nextCandidateGeneration = 0, lastSeq = 0;
     bool hasSeq = false, pending = false, frozen = false, sensitive = false, contextDisabled = false;
+    // Freezing cancels inference but keeps the displayed list's learning eligibility.
+    bool awaitingModel = false;
     std::string raw, history, error, candidateSource = "dictionary";
     std::string candidateInput;
     size_t cursor = 0, selection = 0;
@@ -122,7 +125,7 @@ struct Engine::Impl {
         if (freeze) state.frozen = true;
     }
     CandidateSnapshot candidateSnapshot(State& state) {
-        return {state.candidateGeneration,state.selection,state.candidateSource,std::move(state.candidates)};
+        return {state.candidateGeneration,state.selection,state.candidateSource,std::move(state.candidates),state.awaitingModel};
     }
     void candidateIdentity(State& state,const CandidateSnapshot& previous) {
         auto input=state.selectedText();input+='\0';input+=state.raw;
@@ -166,6 +169,7 @@ struct Engine::Impl {
                 // bridges that interval, including its highlighted page.
                 state.candidates=previous->candidates;state.selection=previous->selection;
                 state.candidateSource=previous->source;state.candidateGeneration=previous->generation;
+                state.awaitingModel=previous->awaitingModel;
                 state.previousCandidates.reset();++state.generation;
             }
             cancel(state,true);
@@ -217,6 +221,7 @@ struct Engine::Impl {
             state.pending = false;
             state.error = completion.result.error;
             auto previous=candidateSnapshot(state);
+            state.awaitingModel=false;
             std::vector<Candidate> models;
             for (const auto& decoded : completion.result.candidates) {
                 auto presentation = presentCandidate(decoded, completion.result.invalid,
@@ -245,6 +250,7 @@ struct Engine::Impl {
             state.previousCandidates.reset();
             state.error.clear();
             auto previous=candidateSnapshot(state);state.candidates = state.dictionary;
+            state.awaitingModel=false;
             state.candidateSource="dictionary";
             candidateIdentity(state,previous);
             ++state.generation;
@@ -357,6 +363,7 @@ struct Engine::Impl {
         cancel(state);
         ++state.generation;
         auto previous=candidateSnapshot(state);
+        state.awaitingModel=false;
         state.frozen = false; state.selection = 0; state.error.clear();
         state.dictionary.clear(); state.candidates.clear();
         ShuangpinConversion converted;
@@ -397,6 +404,7 @@ struct Engine::Impl {
         }
         state.cancelled = request.cancelled;
         state.pending = true;
+        state.awaitingModel = true;
         const auto generation = state.generation;
         const auto cancellation = request.cancelled;
         worker.submit(std::move(request), [this, session, generation, cancellation](Result result) {
@@ -409,6 +417,7 @@ struct Engine::Impl {
         cancel(state); ++state.generation;
         state.raw.clear(); state.selected.clear(); state.cursor = state.selection = 0;
         state.dictionary.clear(); state.candidates.clear(); state.error.clear(); state.frozen = false;
+        state.awaitingModel = false;
         state.candidateSource = "dictionary";
         candidateIdentity(state,previous);
     }
@@ -426,7 +435,7 @@ struct Engine::Impl {
         if (candidate.model || candidate.english) { commit(state, output, state.selectedText() + candidate.commit); return true; }
         const auto consumed = std::min(candidate.consumed, state.raw.size());
         if (!consumed) return false;
-        state.selected.push_back({state.raw.substr(0, consumed),candidate.commit,candidate.pinyin});
+        state.selected.push_back({state.raw.substr(0, consumed),candidate.commit,candidate.pinyin,!state.awaitingModel});
         state.raw.erase(0, consumed);
         if (!state.raw.empty() && state.raw.front() == '\'') {
             state.selected.back().source += '\''; state.raw.erase(0,1);
@@ -437,7 +446,7 @@ struct Engine::Impl {
             if(config.value("learning",true) && !state.sensitive && dictionary) {
                 std::string pinyin;
                 for(const auto& selected:state.selected) {
-                    if(selected.pinyin.empty()){pinyin.clear();break;}
+                    if(!selected.learnable || selected.pinyin.empty()){pinyin.clear();break;}
                     if(!pinyin.empty())pinyin+='\'';
                     pinyin+=selected.pinyin;
                 }
