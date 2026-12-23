@@ -36,6 +36,7 @@ public:
     void setUserWordsExactOnly(bool value) { userWordsExactOnly_ = value; }
     void setUserWordsEnabled(bool value) { userWordsEnabled_ = value; }
     const std::unordered_set<std::string>& syllables() const { return syllables_; }
+    std::string modelReading(const std::vector<std::string>& segments, std::string_view text) const;
     size_t size() const { return entries_.size(); }
     void learn(std::string_view pinyin, std::string_view text);
     uint32_t frequency(std::string_view pinyin, std::string_view text) const;

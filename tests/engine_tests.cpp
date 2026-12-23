@@ -208,6 +208,7 @@ int main() {
         Dictionary real(std::filesystem::path(EUPHONY_TEST_DATA_DIR)/"libime.tsv");
         check(real.size()>250000,"substantive libime dictionary is shipped");
         check(!real.lookup("nihao").empty(),"real dictionary nihao");
+        check(real.modelReading({"hao","m"},"好吗") == "hao'ma", "model learning expands abbreviated syllables");
         {
             auto arpa=temp/"ranking.arpa";
             {std::ofstream out(arpa);out << "\\data\\\nngram 1=12\nngram 2=7\n\n\\1-grams:\n"
@@ -358,6 +359,51 @@ int main() {
             pair.request("key","Delete");
             Dictionary deletedAgain(fixture);deletedAgain.loadLearning(directory/"learning.json");
             check(deletedAgain.frequency("ni'hao'ma","倪好嘛")==0,"shuangpin deletion persists");
+        }
+        for (bool early : {false, true}) {
+            auto settings = config;
+            const auto directory = temp / (early ? "split-model-early" : "split-model-learn");
+            settings["user_directory"] = directory.string();
+            settings["model_enabled"] = true;
+            settings["model_directory"] = temp.string();
+            Engine engine(settings, [early](const Request& request) {
+                Result result;
+                result.ready = true;
+                if (early && request.pinyin == "nihaoma") {
+                    while (!request.cancelled->load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                if (request.pinyin == "haoma") {
+                    result.candidates = {"豪马"};
+                    result.segments = {"hao", "ma"};
+                }
+                return result;
+            });
+            Client client{engine, "split-model-memory"};
+            auto answer = client.type("nihaoma");
+            auto waitForModel = [&] {
+                for (int i = 0; i < 1000 && answer["pending"] == true; ++i) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    answer = client.request("poll");
+                }
+                check(answer["pending"] == false, "split learning inference completes");
+            };
+            if (!early) waitForModel();
+            const auto& list = answer["candidates"];
+            auto prefix = std::find_if(list.begin(), list.end(), [](const auto& item) { return item["text"] == "倪"; });
+            check(prefix != list.end() && answer["pending"] == early, "prefix has expected learning eligibility");
+            answer = client.request("key","Select",{{"index",prefix-list.begin()},{"candidate_generation",answer["candidate_generation"]}});
+            waitForModel();
+            check(answer["candidates"][0]["model"] == true, "split suffix comes from the model");
+            check(client.request("key","Space")["commit"] == "倪豪马", "split model result commits once");
+            Dictionary restored(fixture);
+            restored.loadLearning(directory/"learning.json");
+            check(restored.frequency("ni'hao'ma","倪豪马") == (early ? 0u : 1u), "model suffix respects all earlier selections");
+            check(restored.frequency("hao'ma","豪马") == 0, "model suffix is not learned separately");
+            if (!early) {
+                answer = client.type("nihaoma");
+                check(answer["candidates"][0]["user"] == true && answer["candidates"][0]["text"] == "倪豪马",
+                    "model-assisted phrase is recalled as a user word");
+            }
         }
         for(const auto& interaction:std::vector<std::string>{"Select","Space","Highlight"}) {
             auto raceConfig=config;raceConfig["model_enabled"]=true;

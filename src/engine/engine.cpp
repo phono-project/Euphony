@@ -223,11 +223,23 @@ struct Engine::Impl {
             auto previous=candidateSnapshot(state);
             state.awaitingModel=false;
             std::vector<Candidate> models;
+            const bool split = !state.selected.empty() && dictionary && completion.result.invalid.empty();
             for (const auto& decoded : completion.result.candidates) {
                 auto presentation = presentCandidate(decoded, completion.result.invalid,
                     config.value("invalid_input", "pass") == "delete" ? InvalidInputPolicy::Delete : InvalidInputPolicy::PassThrough);
                 std::string text; for (const auto& piece : presentation.pieces) text += piece.text;
-                models.push_back({text, presentation.committed, {}, true, state.raw.size(), std::move(presentation.pieces)});
+                std::string pinyin;
+                if (split) pinyin = dictionary->modelReading(completion.result.segments, decoded);
+                // A dictionary completion can supply the full reading of abbreviated input.
+                if (split && pinyin.empty()) {
+                    for (const auto& word : state.dictionary) {
+                        if (word.consumed == state.raw.size() && word.commit == decoded) {
+                            pinyin = word.pinyin;
+                            break;
+                        }
+                    }
+                }
+                models.push_back({text, presentation.committed, std::move(pinyin), true, state.raw.size(), std::move(presentation.pieces)});
             }
             mergeCandidates(state,models);
             state.candidateSource = !state.candidates.empty() && state.candidates.front().model ? "phono" : "dictionary";
@@ -440,7 +452,10 @@ struct Engine::Impl {
         if (index >= state.candidates.size()) return false;
         const auto candidate = state.candidates[index];
         cancel(state);
-        if (candidate.model || candidate.english) { commit(state, output, state.selectedText() + candidate.commit); return true; }
+        if (candidate.english || (candidate.model && state.selected.empty())) {
+            commit(state, output, state.selectedText() + candidate.commit);
+            return true;
+        }
         const auto consumed = std::min(candidate.consumed, state.raw.size());
         if (!consumed) return false;
         state.selected.push_back({state.raw.substr(0, consumed),candidate.commit,candidate.pinyin,!state.awaitingModel});

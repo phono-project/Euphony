@@ -175,6 +175,38 @@ Dictionary::Dictionary(const std::filesystem::path& path) {
     }
     if (entries_.empty()) throw std::runtime_error("libime dictionary contains no usable entries");
 }
+std::string Dictionary::modelReading(const std::vector<std::string>& segments, std::string_view text) const {
+    std::string reading;
+    for (const auto& segment : segments) {
+        if (segment.empty() || text.empty()) return {};
+        size_t end = 1;
+        while (end < text.size() && (static_cast<unsigned char>(text[end]) & 0xc0) == 0x80) ++end;
+        const auto character = text.substr(0, end);
+        text.remove_prefix(end);
+        if (!reading.empty()) reading += '\'';
+        if (segment.size() > 1 && syllables_.contains(segment)) {
+            reading += segment;
+            continue;
+        }
+        // Resolve an initial against the chosen character, even if the full
+        // model phrase is missing from the dictionary.
+        const auto initial = initials_[0].next.find(segment.front());
+        if (initial == initials_[0].next.end()) return {};
+        const Entry* best = nullptr;
+        for (auto id : initials_[initial->second].entries) {
+            const auto& entry = entries_[id];
+            if (entry.text != character || !entry.pinyin.starts_with(segment)) continue;
+            if (entry.pinyin == segment) {
+                best = &entry;
+                break;
+            }
+            if (!best || entry.weight > best->weight) best = &entry;
+        }
+        if (!best) return {};
+        reading += best->pinyin;
+    }
+    return text.empty() ? reading : std::string{};
+}
 double Dictionary::rank(const Entry& entry) const {
     auto it = learned_.find(entry.pinyin + "\t" + entry.text);
     // libime text weights are log10 scores. User selections supply a bounded

@@ -129,7 +129,10 @@ Result Core::infer(const Request &request) {
             int32_t id = -1;
             for (const auto &alternative : syllable.alternatives) {
                 id = api.phono_tokenizer_find_pinyin_id_exact(h.engine, alternative.c_str());
-                if (id >= 0) break;
+                if (id >= 0) {
+                    result.segments.push_back(alternative);
+                    break;
+                }
             }
             if (id < 0) {
                 result.invalid.push_back({syllable.begin, syllable.end, 0,
@@ -153,6 +156,7 @@ Result Core::infer(const Request &request) {
         if (!segmentation) return result;
         const auto document = nlohmann::json::parse(segmentation.get());
         result.invalid = invalidFromSegmentation(document);
+        result.segments = document.at("segments").get<std::vector<std::string>>();
         pinyin = document.at("pinyin_ids").get<std::vector<int32_t>>();
         if (status == PHONO_INVALID_PINYIN) {
             const auto policy = nlohmann::json::parse(request.settings.engineJson);

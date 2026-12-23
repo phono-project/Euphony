@@ -32,9 +32,9 @@ Dictionary candidates return first, followed asynchronously by model candidates.
 
 By default, Phono uses the selected text as context to generate candidates for the remaining pinyin in split mode. This can be turned off in settings.
 
-模型尚未返回时选中的词典候选仍会提交。如果拆词过程中选过此类候选，整句不会记入用户词。
+开启学习后，手动选定前缀再用模型候选补全时，完整合成结果会记入用户词。如果任一段在模型返回前选定，整句仍会上屏，但不记入用户词。
 
-Dictionary selections made while inference is pending still commit. A sentence assembled from a selection made while inference was pending is not learned.
+With learning enabled, selecting a prefix manually and completing it with a model candidate saves the entire phrase as a user word. Selecting any part while inference is pending skips learning for the whole phrase and still commits it.
 
 ## 验证范围 / Validation scope
 
