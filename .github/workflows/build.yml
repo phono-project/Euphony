@@ -27,6 +27,16 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  traditional:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and exercise the standalone C ABI with real data
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libboost-dev python3-zstandard
+          /usr/bin/python3 tools/traditional.py
+          ctest --test-dir build/traditional --output-on-failure --no-tests=error
   build:
     runs-on: windows-2022
     defaults:
@@ -70,7 +80,8 @@ jobs:
             .deps/webview2
             .deps/phono-core-*-windows-x64
             data/zh_CN.lm
-          key: windows-installed-dependencies-${{ steps.dependencies.outputs.key }}
+            .deps/traditional/cache
+          key: windows-installed-dependencies-${{ steps.dependencies.outputs.key }}-${{ hashFiles('traditional/sources.json', 'vcpkg.json') }}
       - name: Prepare core SDK, WebView2 and KenLM
         env:
           VCPKG_ROOT: C:/vcpkg
@@ -80,11 +91,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           pixi run setup
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Build both TSF architectures
+      - name: Build private LLVM-MinGW DLL, MSVC consumer and both TSF architectures
         run: pixi run python tools/workflow.py build
       - name: Run CTest and isolated IPC
         run: pixi run python tools/workflow.py test
-      - name: Package from clean staging
+      - name: Package and test the extracted DLL with native MSVC
         run: pixi run python tools/workflow.py package
       - name: Build Inno Setup installer
         run: pixi run python tools/workflow.py installer
@@ -141,7 +152,7 @@ jobs:
 
   upload:
     if: github.event_name == 'release'
-    needs: build
+    needs: [build, traditional]
     runs-on: windows-2022
     permissions:
       contents: write
