@@ -74,6 +74,8 @@ def main():
                             f"/LOG={reports / log}", *arguments], check=True, timeout=180)
 
         def installed():
+            subprocess.run([ROOT / "build/x64/bin/traditional_tests.exe"], cwd=install,
+                           check=True, timeout=60)
             require((install / "VERSION").read_text().strip() == VERSION, "Installed version mismatch")
             for source in PACKAGE.rglob("*"):
                 if source.is_file():
@@ -110,7 +112,8 @@ def main():
                     value(winreg.HKEY_CURRENT_USER, r"Software\Euphony", "X86DllPath") is None,
                     "Broker discovery paths survived removal")
             require(not any((install / name).exists() for name in
-                            ("EuphonyBroker.exe", "EuphonySettings.exe", "EuphonyTsf.dll", "x86/EuphonyTsf.dll")),
+                            ("EuphonyBroker.exe", "EuphonySettings.exe", "EuphonyTsf.dll", "x86/EuphonyTsf.dll",
+                             "EuphonyTraditional.dll", "data/sc.dict", "data/mixed.tsv")),
                     "Installed binaries survived removal")
             for path, content in snapshots.items():
                 require(path.read_bytes() == content, f"Uninstall changed user data: {path}")

@@ -21,7 +21,8 @@ def package():
     for arch in ("x64", "x86"):
         run(sys.executable, "tools/build.py", "package", "--arch", arch, "--install-dir", str(stage))
     required = ("EuphonyBroker.exe", "EuphonySettings.exe", "EuphonyTsf.dll", "x86/EuphonyTsf.dll",
-        "phono_core.dll", "WebView2Loader.dll", "settings.html", "data/libime.tsv", "data/english.tsv", "data/zh_CN.lm",
+        "EuphonyTraditional.dll", "data/sc.dict", "data/mixed.tsv",
+        "licenses/traditional/traditional/sources.json", "phono_core.dll", "WebView2Loader.dll", "settings.html", "data/libime.tsv", "data/english.tsv", "data/zh_CN.lm",
         "tools/manage.ps1", "tools/register.ps1", "tools/unregister.ps1", "tools/version.ps1", "VERSION")
     for name in required:
         if not (stage / name).is_file():
@@ -37,6 +38,14 @@ def package():
         for file in sorted(PACKAGE.rglob("*")):
             if file.is_file():
                 output.write(file, file.relative_to(PACKAGE.parent))
+    with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="便携 测试 ") as temporary:
+        with zipfile.ZipFile(archive) as source:
+            source.extractall(temporary)
+        unpacked = Path(temporary) / PACKAGE_NAME
+        if (unpacked / "x86/EuphonyTraditional.dll").exists():
+            raise RuntimeError("The traditional engine belongs only to the x64 broker")
+        subprocess.run([ROOT / "build/x64/bin/traditional_tests.exe"], cwd=unpacked,
+                       check=True, timeout=60)
     print(f"Package: {PACKAGE}\nArchive: {archive}")
 
 def installer(compiler=None):
@@ -64,6 +73,7 @@ def main():
     parser.add_argument("--model-dir", type=Path, default=os.environ.get("PHONO_TEST_MODEL_DIR"))
     args = parser.parse_args()
     if args.action == "build":
+        run(sys.executable, "tools/traditional.py")
         for arch in ("x64", "x86"):
             options = ["--core-sdk", str(args.core_sdk)] if args.core_sdk else []
             run(sys.executable, "tools/build.py", "configure", "--arch", arch, *options)

@@ -200,3 +200,7 @@ This project uses [Apache License 2.0](LICENSE). Third-party material retains th
 中文标点模式支持 `\` / `/` → `、`、`|` → `·`、`$` → `¥`（开启全角功能符号时为 `￥`）、`^` → `……`、`_` → `——`、`{` / `}` → `『』`。常用映射参考 [Rime 标点配置](https://github.com/rime/rime-prelude/blob/master/punctuation.yaml)，保留现有括号配对与数字标点处理。关闭中文标点后仍可直接输入 ASCII 符号。
 
 全角模式可分别配置“全角数字”和“全角功能符号”，默认均关闭。关闭时数字与 `~ @ # ¥ % & * - = + | /` 的输入结果与半角模式一致；开启时相应字符转换为全角。中文标点设置仍独立生效。
+
+## 传统候选库 / Traditional candidate library
+
+[构建与验证说明 / Build and verification](traditional/README.md) · 发行包内路径 / Packaged path `licenses/traditional/traditional/README.md`

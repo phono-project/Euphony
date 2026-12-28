@@ -28,9 +28,9 @@ Worker behavior, core orchestration, invalid-input presentation, and Shuangpin c
 
 `data/zh_CN.lm` is generated from [libime lm_sc.arpa-20260629](https://download.fcitx-im.org/data/lm_sc.arpa-20260629.tar.zst), licensed under LGPL-2.1-or-later, copyright 2022–2026 CSSlayer. `tools/prepare_libime_lm.py` uses upstream quantized-trie conversion parameters to generate the packaged language model.
 
-[KenLM](https://github.com/kpu/kenlm) 通过固定的 [vcpkg Windows port](https://github.com/microsoft/vcpkg/tree/master/ports/kenlm) 提供，只链接到后台 / 引擎。安装包的 `licenses/vcpkg` 保留 KenLM 与依赖库的版权文件。词库和语言模型的复现说明见 [data/README.md](data/README.md)。
+[KenLM](https://github.com/kpu/kenlm) 通过固定的 [vcpkg Windows port](https://github.com/microsoft/vcpkg/tree/master/ports/kenlm) 提供给现有后台。安装包的 `licenses/vcpkg` 保留 KenLM 与依赖库的版权文件。词库和语言模型的复现说明见 [data/README.md](data/README.md)。
 
-[KenLM](https://github.com/kpu/kenlm) is supplied through the pinned [vcpkg Windows port](https://github.com/microsoft/vcpkg/tree/master/ports/kenlm) and linked only into the broker / engine. The package’s `licenses/vcpkg` retains KenLM and dependency copyright files. See [data/README.md](data/README.md) for dictionary and language-model reproduction.
+[KenLM](https://github.com/kpu/kenlm) is supplied through the pinned [vcpkg Windows port](https://github.com/microsoft/vcpkg/tree/master/ports/kenlm) for the existing broker. The package’s `licenses/vcpkg` retains KenLM and dependency copyright files. See [data/README.md](data/README.md) for dictionary and language-model reproduction.
 
 ## 设置与工具依赖 / Settings and tool dependencies
 
@@ -70,3 +70,14 @@ The adaptation keeps lowercase ASCII dictionary words and adds corpus frequencie
 (0 for unobserved words). The combined data is CC BY-SA 4.0. See
 `data/README.md` for reproduction and `data/licenses/ENGLISH-WORDS-UNLICENSE.txt`
 and `data/licenses/CC-BY-SA-4.0.txt` for licenses, retained in packaged `licenses/`.
+
+## 私有传统候选库 / Private traditional candidate library
+
+EuphonyTraditional 独立静态链接 libime、Fcitx 5 工具子集、KenLM 和 zstd。
+版本及校验值见 traditional/sources.json。构建时为 KenLM 增加 Windows 宽字符路径支持。
+发行包的 licenses/traditional 包含对应源码、许可和重建说明，Boost 声明位于 licenses/vcpkg。
+
+EuphonyTraditional statically links libime, a subset of Fcitx 5 utilities,
+KenLM and zstd. The build adapts KenLM's read path to Windows wide characters.
+See traditional/sources.json for pins and checksums, licenses/traditional for
+sources, notices and rebuilding instructions, and licenses/vcpkg for Boost notices.

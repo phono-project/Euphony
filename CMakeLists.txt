@@ -89,6 +89,7 @@ else()
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/data/english.tsv" "$<TARGET_FILE_DIR:EuphonyBroker>/data/english.tsv")
     add_custom_command(TARGET EuphonyBroker POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/data/zh_CN.lm" "$<TARGET_FILE_DIR:EuphonyBroker>/data/zh_CN.lm")
+    include(traditional/install.cmake)
     install(TARGETS EuphonyTsf EuphonyBroker EuphonySettings RUNTIME DESTINATION . LIBRARY DESTINATION .)
     install(FILES src/settings/settings.html "${WEBVIEW2_SDK_DIR}/build/native/x64/WebView2Loader.dll" DESTINATION .)
     install(FILES "$<TARGET_FILE:phono::core>" DESTINATION .)
