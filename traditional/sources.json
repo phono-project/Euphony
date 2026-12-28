@@ -1,0 +1,22 @@
+{
+  "libime": {
+    "url": "https://codeload.github.com/fcitx/libime/tar.gz/refs/tags/1.1.18",
+    "sha256": "f0db96dd00d1e9159b3bed6d7f9f801f0a60b7123b081c2cd3c37cdb175a6b22"
+  },
+  "fcitx": {
+    "url": "https://codeload.github.com/fcitx/fcitx5/tar.gz/refs/tags/5.1.23",
+    "sha256": "adeeafdba468111573233fb09e5cabf2e2c240cdc85e74ead498c2d702c795b8"
+  },
+  "kenlm": {
+    "url": "https://codeload.github.com/kpu/kenlm/tar.gz/4cb443e60b7bf2c0ddf3c745378f76cb59e254e5",
+    "sha256": "11df4f929b175f0b3bd26be7a5a83b3c17cdefa83baecab0b6e69f77430184ea"
+  },
+  "zstd": {
+    "url": "https://codeload.github.com/facebook/zstd/tar.gz/refs/tags/v1.5.7",
+    "sha256": "37d7284556b20954e56e1ca85b80226768902e2edabd3b649e9e72c0c9012ee3"
+  },
+  "llvm-mingw": {
+    "url": "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-x86_64.zip",
+    "sha256": "3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797"
+  }
+}

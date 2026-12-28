@@ -14,7 +14,10 @@ WEBVIEW = DEPENDENCIES["webview2"]
 
 def setup_kenlm():
     installed = ROOT / ".deps/vcpkg-installed"
-    if (installed / "x64-windows-static/share/kenlm/kenlmConfig.cmake").exists():
+    prefix = installed / "x64-windows-static"
+    if all((prefix / name).is_file() for name in (
+            "share/kenlm/kenlmConfig.cmake", "include/boost/bimap.hpp",
+            "include/boost/iostreams/stream.hpp", "include/boost/ptr_container/ptr_vector.hpp")):
         return
     vcpkg = shutil.which("vcpkg")
     if not vcpkg and os.environ.get("VCPKG_ROOT"):

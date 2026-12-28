@@ -1,5 +1,8 @@
 {
   "name": "euphony",
   "builtin-baseline": "194964eec5d5601aef90b456d553412f0b2b0ea5",
-  "dependencies": ["kenlm"]
+  "dependencies": [
+    "kenlm", "boost-bimap", "boost-container", "boost-container-hash",
+    "boost-iostreams", "boost-multi-index", "boost-ptr-container", "boost-range"
+  ]
 }
