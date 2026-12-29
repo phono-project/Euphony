@@ -19,7 +19,7 @@ public:
     // Prepare files outside the broker lock. Apply serially, taking the latest
     // learning snapshot immediately before persistence and publication.
     struct Change;
-    static std::shared_ptr<Change> prepare(const nlohmann::json& current, nlohmann::json next);
+    static std::shared_ptr<Change> prepare(const nlohmann::json& current, nlohmann::json next, bool reloadModel = false);
     void apply(Change& change, const std::function<void()>& persist);
     nlohmann::json handle(const nlohmann::json& request);
 private:

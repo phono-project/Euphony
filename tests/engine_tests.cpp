@@ -6,6 +6,7 @@
 #include "engine/worker.h"
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -194,6 +195,78 @@ static void brokerEngineTests(const std::filesystem::path& temp) {
     answer=waitForModel(pending,pending.request("poll"));
     check(cancelled==2 && loads==2 && answer["candidates"][0]["text"]=="新模型","only new model can publish");
     pending.request("close");
+}
+static void packageTests(const std::filesystem::path& temp) {
+    const auto model = std::getenv("PHONO_TEST_MODEL_DIR");
+    const auto base = std::getenv("PHONO_TEST_DICTIONARY_DIR");
+    if (!model && !base && !std::getenv("PHONO_REQUIRE_TEST_MODEL")) return;
+    check(model && *model && base && *base, "Both the release model and base dictionary are required");
+    const std::filesystem::path data=EUPHONY_TEST_DATA_DIR;
+    json config{{"dictionary_path",(data/"libime.tsv").string()}, {"language_model_path",(data/"zh_CN.lm").string()},
+        {"learning",false},{"model_enabled",true},{"model_directory",model},{"input_mode","pinyin"},
+        {"engine",{{"schema_version","1.0"},{"dictionaries",json::array()}}},
+        {"context",{{"schema_version","1.0"},{"beam_size",3}}}};
+    Engine engine(config);
+    Client client{engine,"packages"};
+    auto apply=[&](json patch, bool reload=false) {
+        auto next=config;
+        next.merge_patch(patch);
+        auto change=Engine::prepare(config,next,reload);
+        engine.apply(*change,[&]{config=next;});
+    };
+    auto status=[&]{return engine.handle({{"op","status"}});};
+    auto predict=[&](std::string input) {
+        auto reply=input.empty() ? client.request("poll") : client.type(input);
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(30);
+        while (reply.at("pending").get<bool>() && std::chrono::steady_clock::now()<deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            reply=client.request("poll");
+        }
+        check(!reply.at("pending").get<bool>(),"package inference deadline");
+        std::vector<std::string> predictions;
+        for (const auto& item : reply.at("candidates"))
+            if (item.at("model").get<bool>()) predictions.push_back(item.at("commit").get<std::string>());
+        return predictions;
+    };
+    const auto plain=predict("zjdx");
+    check(!plain.empty() && plain.front()!="浙江大学","baseline without static retrieval");
+    apply({{"engine",{{"dictionaries",{base}}}}});
+    const auto recalled=predict("");
+    check(!recalled.empty() && recalled.front()=="浙江大学","base dictionary changes abbreviation prediction");
+    check(status()["model_ready"]==true,"package ready");
+    std::string history;
+    for (int i=0; i<12; ++i) history+="今天的天气很好。";
+    auto contextPrediction=[&](const std::string& prefix) {
+        auto result=waitForModel(client,client.request("poll","",{{"context_valid",true},{"surrounding",prefix}}));
+        check(!result.at("candidates").empty() && result.at("candidates")[0].at("model")==true,
+            "real inference after sliding or clearing history");
+        return result.at("candidates")[0].at("commit");
+    };
+    contextPrediction(history);
+    contextPrediction(history+"我");
+    check(contextPrediction("")==recalled.front(),"empty history removes the previous document prefix");
+    client.request("reset");
+    check(predict("nihao").size()==3,"default beam size");
+    apply({{"context",{{"beam_size",1}}},{"context_slots",1}});
+    check(predict("")==std::vector<std::string>{"你好"},"beam and slot hot update");
+    apply({{"engine",{{"dictionaries",{base,temp.string()}}}}});
+    check(predict("").empty() && status()["model_ready"]==false && status()["model_error"]!="","reject invalid second package");
+    row(client.request("poll"),"你好");
+    client.request("reset");
+    const auto offline=client.type("nihao");
+    check(offline["pending"]==false,"failed package must not put traditional selections into model wait");
+    row(offline,"你好");
+    apply({{"engine",{{"dictionaries",{base}}}},{"model_directory",temp.string()}});
+    check(predict("").empty() && status()["model_error"].get<std::string>().find("manifest.json")!=std::string::npos,
+        "legacy model error identifies missing manifest");
+    client.request("reset");
+    apply({{"model_directory",model},{"input_mode","shuangpin"},{"shuangpin_scheme","xiaohe"}});
+    check(predict("nihc")==std::vector<std::string>{"你好"},"exact syllables after package recovery");
+    apply(json::object(),true);
+    check(predict("")==std::vector<std::string>{"你好"},"reload unchanged paths");
+    apply({{"model_enabled",false}});
+    check(predict("").empty() && status()["model_ready"]==false,"disable releases active model");
+    std::cout << "RVQ96 package inference and dictionary hot reload passed\n";
 }
 int main() {
 #ifdef _WIN32
@@ -399,7 +472,14 @@ int main() {
             routeConfig["language_model_path"]=arpa.string();routeConfig["model_enabled"]=true;
             routeConfig["model_directory"]=temp.string();
             routeConfig["user_directory"]="";
-            Engine routed(routeConfig);Client routing{routed,"routing"};
+            // Routing tests need a working model independently of the package fixtures.
+            const auto readyModel=[](const Request& request) {
+                Result result;
+                result.ready=true;
+                if (!request.pinyin.empty()) result.candidates={"模型"};
+                return result;
+            };
+            Engine routed(routeConfig,readyModel);Client routing{routed,"routing"};
             auto status=routed.handle({{"op","status"}});
             check(status["language_model_ready"]==true && status["language_model_error"]=="","LM readiness is exposed to settings");
             auto single=routing.type("ni");
@@ -442,7 +522,7 @@ int main() {
             auto multiple=routing.type("nihao");
             check(multiple["candidate_source"]!="unigram" && multiple["pending"]==true,"multiple syllables retain deep inference");
             routeConfig["prefer_unigram_single_syllable"]=false;
-            Engine disabled(routeConfig);Client toggle{disabled,"toggle"};
+            Engine disabled(routeConfig,readyModel);Client toggle{disabled,"toggle"};
             auto bypassed=toggle.type("ni");
             check(bypassed["candidate_source"]!="unigram" && bypassed["pending"]==true,"single-syllable switch restores deep inference");
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -452,12 +532,12 @@ int main() {
             auto stillFrozen=toggle.request("poll");
             check(stillFrozen["candidate_generation"]==frozen["candidate_generation"] && stillFrozen["error"]=="","cancelled completion never changes a frozen displayed list");
             routeConfig["prefer_unigram_single_syllable"]=true;routeConfig["input_mode"]="shuangpin";
-            Engine shuangpin(routeConfig);Client pairs{shuangpin,"pair-route"};
+            Engine shuangpin(routeConfig,readyModel);Client pairs{shuangpin,"pair-route"};
             check(pairs.type("ni")["candidate_source"]=="unigram","one complete shuangpin pair uses unigram ranking");
             pairs.request("reset");
             check(pairs.type("nihc")["pending"]==true,"two shuangpin syllables retain deep inference");
             routeConfig["language_model_path"]=(temp/"missing.lm").string();
-            Engine missing(routeConfig);Client fallback{missing,"missing-lm"};
+            Engine missing(routeConfig,readyModel);Client fallback{missing,"missing-lm"};
             check(missing.handle({{"op","status"}})["language_model_ready"]==false,"missing LM is reported");
             check(fallback.type("ni")["pending"]==true,"missing LM preserves the normal deep-model path");
         }
@@ -960,6 +1040,7 @@ int main() {
             check(entered && !completed,"cancelled model result never completes");
         }
         brokerEngineTests(temp);
+        packageTests(temp);
         std::cout<<"Engine tests passed; "<<real.size()<<" libime entries.\n";
         std::filesystem::remove_all(temp);
         return 0;

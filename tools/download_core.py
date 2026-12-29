@@ -1,6 +1,8 @@
-"""Fetch the pinned Windows core SDK and verify its installed version."""
+"""Fetch the pinned core SDK and verify its installed version."""
 import argparse
 import json
+import hashlib
+import tarfile
 import os
 from pathlib import Path
 import urllib.request
@@ -12,8 +14,12 @@ SDK = ROOT / ".deps" / f"phono-core-{LOCK['version']}-windows-x64"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=SDK)
+    parser.add_argument("--target", choices=LOCK["assets"], default="windows-x64")
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    asset = LOCK["assets"][args.target]
+    if not args.output:
+        args.output = ROOT / ".deps" / f"phono-core-{LOCK['version']}-{args.target}"
     installed_version = args.output / "share/phono-core/VERSION"
     if installed_version.is_file() and installed_version.read_text(encoding="utf-8").strip() == LOCK["version"]:
         print(args.output.resolve())
@@ -31,12 +37,21 @@ def main():
             import shutil
             shutil.copyfileobj(source, target)
         return path
-    archive = cache / LOCK["asset"]
+    archive = cache / asset["name"]
     if not archive.is_file():
-        archive = fetch(LOCK["asset"])
+        archive = fetch(asset["name"])
+    with archive.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if digest != asset["sha256"]:
+        archive.unlink()
+        raise SystemExit("Core SDK checksum mismatch")
     args.output.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(archive) as source:
-        source.extractall(args.output)
+    if archive.suffix == ".zip":
+        with zipfile.ZipFile(archive) as source:
+            source.extractall(args.output)
+    else:
+        with tarfile.open(archive) as source:
+            source.extractall(args.output, filter="data")
     if (args.output / "share/phono-core/VERSION").read_text(encoding="utf-8").strip() != LOCK["version"]:
         raise SystemExit("Core SDK version mismatch")
     print(args.output.resolve())

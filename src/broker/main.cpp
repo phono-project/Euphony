@@ -46,18 +46,19 @@ json dispatch(const json& request) {
     }
     if (op == "set_config") {
         std::lock_guard transaction(config_mutex);
+        const bool reloadModel = request.value("reload_model", false);
         json current, next;
         {
             std::lock_guard lock(state_mutex);
             current = config->get();
             next = config->prepare(request.at("config"));
-            if (next == config->get()) {
+            if (!reloadModel && next == config->get()) {
                 if (!config->load_error().empty()) config->save(next);
                 return {{"ok", true}, {"version", 1}, {"config", next},
                     {"status", engine->handle({{"version", 1}, {"op", "status"}})}, {"config_epoch", config_epoch}};
             }
         }
-        auto change = euphony::Engine::prepare(current,next);
+        auto change = euphony::Engine::prepare(current,next,reloadModel);
         std::lock_guard lock(state_mutex);
         engine->apply(*change,[&]{ config->save(next); });
         ++config_epoch;

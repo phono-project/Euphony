@@ -31,6 +31,7 @@ struct Settings {
     std::string engineJson;
     std::string contextJson;
     int slots = 4;
+    uint64_t revision = 0;
     bool operator==(const Settings &) const = default;
 };
 struct Request {

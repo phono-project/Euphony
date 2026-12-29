@@ -140,7 +140,7 @@ struct Engine::Change {
     std::unique_ptr<Resources> resources;
     std::unique_ptr<EnglishDictionary> english;
     bool replaceEnglish = false;
-    bool replaceModel = false;
+    bool replaceModel = false, reloadModel = false;
 };
 struct Engine::Impl : Resources {
     json config;
@@ -152,11 +152,12 @@ struct Engine::Impl : Resources {
     std::deque<Completion> completions;
     std::string modelError, englishDictionaryError;
     bool modelReady = false;
+    uint64_t modelRevision = 0;
     Cancellation warmupToken;
     Worker worker;
     explicit Impl(json settings, Worker::Inference inference = {}) : Resources(settings), config(std::move(settings)),
         worker([this, infer=std::move(inference)](const Request& request) {
-            if (request.settings.model.empty()) { core.reset(); return Result{}; }
+            if (request.settings.model.empty()) return core ? core->infer(request) : Result{};
             if (infer) return infer(request);
             if (!core) core = std::make_unique<Core>();
             return core->infer(request);
@@ -190,8 +191,13 @@ struct Engine::Impl : Resources {
     Settings coreSettings() const {
         auto engine = config.value("engine", json{{"schema_version", "1.0"}});
         engine["tokenizer"]["use_segmenter"] = config.value("input_mode", "pinyin") == "pinyin";
-        return {config.value("model_directory", ""), pathString(directory() / "phono_core.dll"), engine.dump(),
-            config.value("context", json{{"schema_version", "1.0"}}).dump(), config.value("context_slots", 4)};
+#ifdef _WIN32
+        auto library = pathString(directory() / "phono_core.dll");
+#else
+        auto library = pathString(directory() / "libphono_core.so");
+#endif
+        return {config.value("model_directory", ""), library, engine.dump(),
+            config.value("context", json{{"schema_version", "1.0"}}).dump(), config.value("context_slots", 4), modelRevision};
     }
     size_t historyLimit() const { return static_cast<size_t>(std::clamp(config.value("history_characters", 256), 0, 8192)); }
     void cancel(State& state, bool freeze = false) {
@@ -575,7 +581,9 @@ struct Engine::Impl : Resources {
         if (unigramOnly || !config.value("model_enabled", true) || state.raw.empty() ||
             (!state.selected.empty() && !config.value("model_in_split_mode", true)) ||
             state.cursor != state.raw.size() || state.raw.size() > static_cast<size_t>(maxChars)) return;
-        if (config.value("model_directory", "").empty()) { state.error = modelError; return; }
+        // Once warmup has failed, a traditional selection must remain learnable.
+        // A settings change or explicit reload clears the failure in warmup().
+        if (!modelReady && !modelError.empty()) { state.error = modelError; return; }
         Request request;
         request.contextId = state.id; request.pinyin = state.raw; request.history = state.history + state.selectedText();
         request.settings = coreSettings();
@@ -820,7 +828,7 @@ Engine::Engine(const json& config) : impl_(std::make_unique<Impl>(config)) { }
 Engine::Engine(const json& config, std::function<Result(const Request&)> inference)
     : impl_(std::make_unique<Impl>(config,std::move(inference))) { }
 Engine::~Engine() = default;
-std::shared_ptr<Engine::Change> Engine::prepare(const json& current, json next) {
+std::shared_ptr<Engine::Change> Engine::prepare(const json& current, json next, bool reloadModel) {
     auto change=std::make_shared<Change>();
     if (changed(current,next,{"dictionary_path","language_model_path","input_mode","user_directory"}) ||
         (next.value("input_mode","pinyin")=="shuangpin" && changed(current,next,{"shuangpin_scheme"}))) {
@@ -832,7 +840,9 @@ std::shared_ptr<Engine::Change> Engine::prepare(const json& current, json next) 
     }
     change->replaceEnglish=changed(current,next,{"english_dictionary_path"});
     if (change->replaceEnglish) change->english=loadEnglish(next);
-    change->replaceModel=changed(current,next,{"engine","context","context_slots","model_directory","model_enabled","input_mode"});
+    // A rapid disable/enable can supersede the queued unload before it runs.
+    change->reloadModel=reloadModel || changed(current,next,{"model_enabled"});
+    change->replaceModel=change->reloadModel || changed(current,next,{"engine","context","context_slots","model_directory","input_mode"});
     change->next=std::move(next);
     return change;
 }
@@ -867,6 +877,7 @@ void Engine::apply(Change& change,const std::function<void()>& persist) {
         impl.englishDictionaryError.clear();
     }
     impl.config.swap(change.next);
+    if (change.reloadModel) ++impl.modelRevision;
     if (change.replaceModel) impl.warmup();
 }
 json Engine::handle(const json& request) {

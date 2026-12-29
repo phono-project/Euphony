@@ -1,8 +1,17 @@
 {
   "core": {
     "repository": "phono-project/phono-core",
-    "version": "0.1.3",
-    "asset": "phono-core-sdk-0.1.3-windows-x64.zip"
+    "version": "0.2.0",
+    "assets": {
+      "windows-x64": {
+        "name": "phono-core-sdk-0.2.0-windows-x64.zip",
+        "sha256": "a3f0e5ca1813bfcaa6f30453155be054b66bd69070f4de90645939b743034851"
+      },
+      "linux-x86_64": {
+        "name": "phono-core-sdk-0.2.0-linux-x86_64.tar.gz",
+        "sha256": "deb7a65f9c82c26b4b01c0a9875a4ac5f179f2b778b61c09edd81a708b676298"
+      }
+    }
   },
   "webview2": {
     "version": "1.0.4191.47",
@@ -20,7 +29,19 @@
     "sha256": "06808333b9173e5374cf2cb5afc12d08f5625bf9abb536489cac376fc05f2e7f"
   },
   "model": {
-    "repository": "afirelily/phonop2c_v2_2_base_w8a8_model",
-    "revision": "cf11a953a62fbba10f0eb585bc65802e01b70f7d"
+    "repository": "afirelily/Phono-P2C",
+    "revision": "eb4e0a4a37c0b4a73b51e321c851ced7d48d9fe2",
+    "packages": {
+      "model": {
+        "path": "models/phono-model-beta01-rvq96-3.zip",
+        "sha256": "112f638ff12c67ba345247c7762ac53ea2551c7a5a2f0f4694c4a39a0328baa6",
+        "size": 44366384
+      },
+      "base": {
+        "path": "dictionaries/phono-dict-base-v3-3.zip",
+        "sha256": "ef53798f967547077800a264273731b6406bfb632f3514f7a96b40831291638d",
+        "size": 144688223
+      }
+    }
   }
 }

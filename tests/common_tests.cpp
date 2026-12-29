@@ -35,6 +35,18 @@ int main() {
         const auto test_profile = euphony::module_directory() / L"common-test-profile";
         std::filesystem::create_directories(test_profile);
         SetEnvironmentVariableW(L"EUPHONY_USER_DIR", test_profile.c_str());
+        { std::ofstream legacy(test_profile / L"config.json");
+          legacy << R"({"model_directory":"C:/old-model","context":{"min_accept_context":5},"page_size":7})"; }
+        euphony::ConfigStore upgraded;
+        if (!upgraded.load_error().empty() || upgraded.get()["model_directory"] != "C:/old-model" ||
+            upgraded.get()["page_size"] != 7 || upgraded.get()["context"]["min_accept_context"] != 5 ||
+            upgraded.get()["context"]["beam_size"] != 3 || upgraded.get()["engine"]["dictionaries"] != nlohmann::json::array())
+            throw std::runtime_error("Legacy settings migration lost preferences");
+        auto roots = nlohmann::json::array({"C:/词库/基础", "D:/custom dictionary"});
+        upgraded.save(upgraded.prepare({{"engine",{{"dictionaries",roots}}},{"context",{{"beam_size",256}}}}));
+        euphony::ConfigStore packages;
+        if (packages.get()["engine"]["dictionaries"] != roots || packages.get()["context"]["beam_size"] != 256)
+            throw std::runtime_error("Ordered dictionary paths or beam size did not persist");
         { std::ofstream broken(test_profile / L"config.json"); broken << "{broken"; }
         euphony::ConfigStore recovered;
         if (recovered.load_error().empty()) throw std::runtime_error("Damaged config did not report recovery");
