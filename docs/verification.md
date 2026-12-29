@@ -22,6 +22,20 @@ Release 或手动勾选 `release_checks` 时，CI 在一次性 Windows runner �
 
 For Releases or manual runs with `release_checks` selected, CI runs `pixi run python tools/installer_test.py` on its disposable Windows runner: silently install into a path containing spaces and Chinese characters, compare every payload file, check both COM / TSF registrations and the Windows uninstall entry, reinstall and recheck the payload and registrations, then uninstall and verify registration cleanup and retention of preferences and learning data. Broker IPC behavior is covered by routine smoke checks and is not repeated during the installer lifecycle. Ordinary PRs still build the installer but skip lifecycle checks. Logs and results are in `build/test-results/installer/`. This test changes machine registrations, requires elevation, and refuses hosts with an existing Euphony registration.
 
+## 会话与热更新 / Sessions and settings
+
+Broker 串行处理各会话的编辑状态，推理由唯一的 Worker 异步执行。词典在按键锁外准备，切换时合入最新的学习数据。词典准备或配置保存失败时保留当前配置。深度模型在 Worker 上先卸载后加载，加载失败时保留传统候选并在设置中报告错误。
+
+The broker owns one Engine. Each session keeps independent composition and history.
+Dictionary changes are prepared outside the input lock and receive the latest learning
+state at publication. The inference worker unloads the old model before loading a
+replacement. A failed model load leaves traditional input available.
+
+On Linux, run `python3 tools/traditional.py` followed by
+`ctest --test-dir build/traditional --output-on-failure`. These tests use the real
+libime decoder and injected model results. Windows CI also exercises the broker
+over IPC, including switching input modes during composition.
+
 ## 候选生成策略 / Candidate generation
 
 词典候选先返回，模型候选异步补充；用户开始浏览候选后，该轮列表停止更新。默认开启的 `prefer_unigram_single_syllable` 在无上文且仅有一个完整音节时优先使用 KenLM 单字词频；有上文、连续拼音或关闭选项时使用模型。KenLM 不可用时回到通常的候选生成流程。模型未配置、禁用或加载失败时保留词典候选。

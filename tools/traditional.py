@@ -102,6 +102,9 @@ def main():
         subprocess.run([BUILD / "traditional_lm", "-s", "-a", "22", "-q", "4", "trie",
                         ROOT / ".deps/libime-lm/lm_sc.arpa", temporary], check=True)
         temporary.replace(data / "zh_CN.lm")
+    if os.name != "nt":
+        shutil.copyfile(ROOT / "data/libime.tsv", data / "libime.tsv")
+        shutil.copyfile(ROOT / "data/english.tsv", data / "english.tsv")
     converter = "compile_dictionary.exe" if os.name == "nt" else "compile_dictionary"
     with (ROOT / "data/libime.tsv").open("rb") as rows:
         subprocess.run([BUILD / converter], cwd=BUILD, stdin=rows, check=True)

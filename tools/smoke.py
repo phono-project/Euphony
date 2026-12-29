@@ -132,6 +132,7 @@ def main():
         else:
             raise RuntimeError(f"Broker startup timed out: {last_error}")
         assert loaded["ok"], loaded
+        assert loaded["status"]["traditional_backend"] == "libime", loaded["status"]
         assert loaded["status"]["language_model_ready"], loaded["status"]
         assert loaded["config"]["prefer_unigram_single_syllable"] is True
         assert loaded["config"]["page_size"] == 5 and loaded["config"]["candidate_layout"] == "vertical"
@@ -171,6 +172,21 @@ def main():
             assert "test" not in second.get("preedit", ""), "Session state leaked"
             sensitive = request("key", session="password", key="n", sensitive=True)
             assert not sensitive.get("pending"), "Sensitive input triggered inference"
+            for session in ("one", "two", "password"):
+                request("close", session=session)
+            previous = type_text("nihao", session="reload")
+            switched = call(pipe, {"op": "set_config", "config": {
+                "input_mode": "shuangpin", "shuangpin_scheme": "xiaohe"}})
+            assert switched["ok"] and switched["status"]["traditional_backend"] == "libime", switched
+            stale = request("key", session="reload", key="Select", index=0,
+                            candidate_generation=previous["candidate_generation"])
+            assert not stale["commit"] and stale["preedit"] == "nihao", stale
+            request("reset", session="reload")
+            pairs = type_text("nihc", session="reload")
+            assert any(item["text"] == "你好" for item in pairs["candidates"]), pairs
+            request("close", session="reload")
+            restored = call(pipe, {"op": "set_config", "config": {"input_mode": "pinyin"}})
+            assert restored["ok"] and restored["status"]["sessions"] == 0, restored
             bad = call(pipe, {"op": "set_config", "config": {"page_size": 0}})
             assert not bad["ok"], "Invalid configuration accepted"
             good = call(pipe, {"op": "get_config"})

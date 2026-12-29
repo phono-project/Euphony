@@ -1,6 +1,6 @@
 # EuphonyTraditional
 
-Euphony 私有的 x64 传统候选库。当前仅构建、测试和分发，Broker 仍使用原路径。
+Euphony 私有的 x64 传统候选库。Broker 使用此库生成随附词典的传统候选，每个输入会话独立解码。
 使用 libime 的 NBest 5 和 ScoreFilter 5，不额外插入拆词候选。NBest 限制整句搜索，
 不截断可选的单字和短词。词典构建保留无法编码的行到 mixed.tsv，供规则召回使用。
 
@@ -17,7 +17,7 @@ The DLL does not own settings, persistent learning, IPC or UI.
   `pixi run package`. LLVM-MinGW builds the DLL separately. Native MSVC x64
   loads it by absolute path from the build tree and from the extracted ZIP.
   The release checks repeat this after installation and upgrade.
-* Linux, with Python 3.12+, python3-zstandard, CMake, Ninja, Boost headers and
+* Linux, with Python 3.12+, python3-zstandard, CMake, Ninja, Boost and nlohmann/json headers and
   a C++20 compiler with std::format, run `python3 tools/traditional.py` then
   `ctest --test-dir build/traditional --output-on-failure`.
 * To rebuild just the Windows component from a distribution, copy

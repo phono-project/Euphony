@@ -26,7 +26,7 @@ class SmokeTests(unittest.TestCase):
         (reports / "smoke.json").write_text('{"old":"success"}')
         process = mock.Mock()
         process.poll.return_value = None
-        response = {"ok": True, "status": {"language_model_ready": False}}
+        response = {"ok": True, "status": {"traditional_backend": "libime", "language_model_ready": False}}
         with mock.patch.object(smoke, "ROOT", self.root), \
              mock.patch.object(sys, "argv", ["smoke.py", "--no-model", "--bin-dir", str(self.root)]), \
              mock.patch.object(smoke, "user_sid", return_value="test-user"), \

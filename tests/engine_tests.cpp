@@ -11,7 +11,11 @@
 #include <iostream>
 #include <stdexcept>
 #include <thread>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 using namespace euphony;
 using json = nlohmann::json;
@@ -36,8 +40,168 @@ struct Client {
     }
     json type(std::string text) { json response; for(char c:text) response=request("key",std::string(1,c)); return response; }
 };
+static json waitForModel(Client& client,json reply) {
+    for (int i=0; i<2000 && reply.at("pending").get<bool>(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        reply=client.request("poll");
+    }
+    check(!reply.at("pending").get<bool>(),"model result deadline");
+    return reply;
+}
+static size_t row(const json& reply,const std::string& text) {
+    const auto& list=reply.at("candidates");
+    for (size_t i=0; i<list.size(); ++i) if (list[i]["text"]==text) return i;
+    throw std::runtime_error("missing expected traditional candidate: "+text);
+}
+static void brokerEngineTests(const std::filesystem::path& temp) {
+    const std::filesystem::path data=EUPHONY_TEST_DATA_DIR;
+    const auto user=temp/"broker";
+    json settings{{"dictionary_path",(data/"libime.tsv").string()},
+        {"language_model_path",(data/"zh_CN.lm").string()},{"model_enabled",false},
+        {"user_directory",user.string()},{"input_mode","pinyin"},{"learning",true}};
+    Engine engine(settings);
+    auto status=[&]{return engine.handle({{"op","status"}});};
+    auto apply=[&](json patch) {
+        auto next=settings; next.update(patch);
+        auto change=Engine::prepare(settings,next);
+        engine.apply(*change,[&]{settings=next;});
+    };
+    check(status()["traditional_backend"]=="libime","bundled dictionary uses the private DLL");
+    Client a{engine,"a"},b{engine,"b"};
+    auto answer=a.type("ni");
+    check(answer["candidate_source"]=="unigram" && answer["candidates"][0]["text"]=="你","single syllable route");
+    const auto token=answer["candidate_generation"];
+    apply({{"page_size",4},{"candidate_layout","horizontal"}});
+    answer=a.request("poll");
+    check(answer["candidate_generation"]==token && answer["page_size"]==5,"layout update preserves active list");
+    auto other=b.type("hao");
+    check(other["page_size"]==4 && other["candidate_layout"]=="horizontal","idle session adopts new layout");
+    check(a.request("key","Space")["commit"]=="你","original list still selectable");
+    check(b.request("poll")["preedit"]=="hao","compositions are independent");
+    b.request("reset");
+    a.request("reset");
+    check(status()["sessions"]==0,"reset releases sessions");
+    b.request("poll"); b.request("close");
+    check(status()["sessions"]==0,"late poll and close cannot resurrect sessions");
+
+    auto splitAndErase=[&] {
+        auto list=a.type("nihao");
+        a.request("key","Select",{{"index",row(list,"你")},{"candidate_generation",list["candidate_generation"]}});
+        for (int n=0; n<3; ++n) list=a.request("key","Backspace");
+        check(list["preedit"]=="你" && list["candidates"].empty(),"empty suffix retains the selected prefix");
+    };
+    splitAndErase();
+    const auto undone=a.request("key","Backspace");
+    a.request("reset");
+    a.type("nihao");
+    auto hidden=a.request("poll",{},{{"sensitive",true}});
+    check(undone["preedit"]=="ni","undo split after deleting the entire suffix");
+    check(hidden["preedit"]=="" && hidden["candidates"].empty(),"entering a sensitive field clears the previous composition");
+    hidden=a.request("key","n",{{"sensitive",true}});
+    check(hidden["eaten"]==false && hidden["preedit"]=="","sensitive keys bypass the engine");
+    check(a.request("poll")["preedit"]=="","sensitive text cannot become a later composition");
+    splitAndErase();
+    check(a.request("key","Escape")["preedit"]=="","escape after deleting the entire suffix");
+    splitAndErase();
+    check(a.request("key","Space")["commit"]=="你","commit the selected prefix without a suffix");
+    a.request("reset");
+
+    answer=a.type("nihao");
+    auto index=row(answer,"你");
+    check(answer["candidates"][index]["continues"]==true,"libime provides a split");
+    answer=a.request("key","Select",{{"candidate_generation",answer["candidate_generation"]},{"index",index}});
+    check(answer["preedit"]=="你hao","split preserves suffix");
+    a.request("key","Home");
+    check(a.request("key","Backspace")["preedit"]=="nihao","undo split restores original input");
+    a.request("key","End");
+    auto next=settings; next["input_mode"]="shuangpin"; next["shuangpin_scheme"]="xiaohe";
+    auto prepared=Engine::prepare(settings,next);
+    // An input may complete while the next resources are being prepared.
+    answer=a.request("poll");
+    index=row(answer,"你好");
+    check(a.request("key","Select",{{"candidate_generation",answer["candidate_generation"]},{"index",index}})["commit"]=="你好",
+          "learn before resource swap");
+    answer=b.type("nihao");
+    const auto old=answer["candidate_generation"];
+    engine.apply(*prepared,[&]{settings=next;});
+    answer=b.request("key","Select",{{"candidate_generation",old},{"index",0}});
+    check(answer["commit"]=="" && answer["candidate_generation"]!=old,"stale click cannot select after reload");
+    b.request("reset");
+    answer=b.type("nihc");
+    index=row(answer,"你好");
+    check(answer["candidates"][index]["user"]==true,"reload includes learning completed during preparation");
+    a.request("reset");
+    auto observed=a.type("nihc");
+    check(observed["candidates"][row(observed,"你好")]["user"]==true,"shared user index");
+    b.request("key","Highlight",{{"candidate_generation",answer["candidate_generation"]},{"index",index}});
+    b.request("key","Delete");
+    auto refreshed=a.request("poll");
+    check(!refreshed["candidates"][row(refreshed,"你好")]["user"].get<bool>(),"deletion refreshes other lists");
+    check(a.request("key","Space",{{"candidate_generation",observed["candidate_generation"]}})["commit"]=="",
+          "stale list cannot relearn a deleted word");
+    a.request("close");
+    b.request("reset");
+    answer=b.type("nihc");
+    check(!answer["candidates"][row(answer,"你好")]["user"].get<bool>(),"deletion keeps the system entry");
+    auto failed=settings; failed["dictionary_path"]=(temp/"missing.tsv").string();
+    bool rejected=false;
+    try { Engine::prepare(settings,failed); } catch (const std::exception&) { rejected=true; }
+    check(rejected && status()["traditional_backend"]=="libime","invalid dictionary leaves current runtime intact");
+    failed=settings; failed["model_enabled"]=true;
+    auto rollback=Engine::prepare(settings,failed);
+    rejected=false;
+    try { engine.apply(*rollback,[]{throw std::runtime_error("disk full");}); }
+    catch (const std::runtime_error&) { rejected=true; }
+    check(rejected && b.request("poll")["candidate_generation"]==answer["candidate_generation"],"failed save keeps active list");
+    b.request("close");
+    apply({{"input_mode","pinyin"}});
+    a.request("reset");
+    answer=a.type("acmilan");
+    row(answer,"AC米兰");
+    a.request("close");
+    check(status()["sessions"]==0,"close releases decoder");
+
+    std::atomic<int> starts{0},cancelled{0},loads{0};
+    settings["model_enabled"]=true;
+    settings["model_directory"]="first";
+    settings["prefer_unigram_single_syllable"]=false;
+    Engine async(settings,[&](const Request& r) {
+        Result result; result.ready=true;
+        if (r.pinyin.empty()) { ++loads; return result; }
+        if (r.settings.model=="first") {
+            ++starts;
+            for(int i=0;i<2000 && !r.cancelled->load();++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (r.cancelled->load()) ++cancelled;
+            result.candidates={"旧模型"};
+        } else result.candidates={"新模型"};
+        return result;
+    });
+    Client pending{async,"reused"};
+    auto waitStart=[&](int count) {
+        for(int i=0;i<2000 && starts<count;++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        check(starts==count,"inference started");
+    };
+    pending.type("n"); waitStart(1);
+    pending.request("close");
+    pending.type("n"); waitStart(2);
+    next=settings; next["theme"]="dark";
+    auto light=Engine::prepare(settings,next);
+    async.apply(*light,[&]{settings=next;});
+    check(loads==1 && cancelled==1 && pending.request("poll")["pending"]==true,"visual changes do not reload inference");
+    next["model_directory"]="second";
+    auto heavy=Engine::prepare(settings,next);
+    async.apply(*heavy,[&]{settings=next;});
+    answer=waitForModel(pending,pending.request("poll"));
+    check(cancelled==2 && loads==2 && answer["candidates"][0]["text"]=="新模型","only new model can publish");
+    pending.request("close");
+}
 int main() {
-    auto temp = std::filesystem::temp_directory_path() / ("euphony-engine-test-"+std::to_string(GetCurrentProcessId()));
+#ifdef _WIN32
+    const auto pid = GetCurrentProcessId();
+#else
+    const auto pid = getpid();
+#endif
+    auto temp = std::filesystem::temp_directory_path() / ("euphony-engine-test-"+std::to_string(pid));
     try {
         std::filesystem::create_directories(temp);
         auto fixture = temp / "dictionary.tsv";
@@ -306,7 +470,7 @@ int main() {
             auto common=real.lookup("ni",64,{},true);
             check(!common.empty() && common[0].text=="你","actual libime data ranks ni by frequency");
             check(real.lookup("nihao")[0].text=="你好","actual libime n-grams rank phrase segmentation");
-            auto unicodeFile=temp/L"语言模型.lm";
+            auto unicodeFile=temp/std::filesystem::u8path("语言模型.lm");
             // CI can place the checkout and system temporary directory on different volumes.
             check(std::filesystem::copy_file(modelPath,unicodeFile),"Unicode language-model filename fixture is created");
             {LanguageModel unicode(unicodeFile);check(unicode.known("你"),"KenLM loads a real Chinese filename through its native path adapter");}
@@ -761,6 +925,13 @@ int main() {
             answer=wait(client,client.type("o"));
             check(answer["candidates"][0]["text"]=="倪好" && answer["candidates"][0]["model"]==true && answer["candidates"][0]["user"]==false,"model wins duplicate user provenance");
             check(answer["candidates"][1]["text"]=="nihao" && answer["candidates"][1]["model"]==true && answer["candidates"][1]["english"]==false,"model wins duplicate English provenance");
+            auto removed=wait(client,client.request("key","Delete",{{"candidate_generation",answer["candidate_generation"]}}));
+            check(removed["candidates"][row(removed,"倪好")]["model"]==true,"Delete keeps the overlapping model candidate");
+            Dictionary deleted(fixture);
+            deleted.loadLearning(directory/"learning.json");
+            check(!deleted.frequency("ni'hao","倪好"),"Delete removes the underlying user entry");
+            deleted.learn("ni'hao","倪好");
+            deleted.saveLearning(directory/"learning.json");
             settings["candidate_source_priority"]={"english","user","model"};
             Engine custom(settings,[](const Request&){Result result;result.ready=true;result.candidates={"倪好","nihao"};return result;});
             Client customClient{custom,"custom-priority"};auto customAnswer=wait(customClient,customClient.type("nihao"));
@@ -788,6 +959,7 @@ int main() {
             cancellation->store(true); worker.stop();
             check(entered && !completed,"cancelled model result never completes");
         }
+        brokerEngineTests(temp);
         std::cout<<"Engine tests passed; "<<real.size()<<" libime entries.\n";
         std::filesystem::remove_all(temp);
         return 0;

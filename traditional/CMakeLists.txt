@@ -91,3 +91,20 @@ add_executable(traditional_tests ../tests/traditional_tests.cpp)
 target_include_directories(traditional_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(traditional_tests PRIVATE ${CMAKE_DL_LIBS})
 add_test(NAME traditional COMMAND traditional_tests)
+
+if(NOT WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../src/engine/engine.cpp")
+    find_package(Threads REQUIRED)
+    find_path(JSON_INCLUDE nlohmann/json.hpp REQUIRED)
+    set(engine "${CMAKE_CURRENT_SOURCE_DIR}/../src/engine")
+    add_library(portable_engine STATIC
+        "${engine}/engine.cpp" "${engine}/dictionary.cpp" "${engine}/language_model.cpp"
+        "${engine}/presentation.cpp" "${engine}/shuangpin.cpp" "${engine}/worker.cpp"
+        "${engine}/traditional_runtime.cpp" ../tests/portable_core.cpp)
+    target_include_directories(portable_engine PUBLIC ../src "${JSON_INCLUDE}" PRIVATE .)
+    target_link_libraries(portable_engine PUBLIC lm Threads::Threads ${CMAKE_DL_LIBS})
+    add_executable(engine_tests ../tests/engine_tests.cpp)
+    target_link_libraries(engine_tests PRIVATE portable_engine)
+    target_compile_definitions(engine_tests PRIVATE EUPHONY_TEST_DATA_DIR="${CMAKE_CURRENT_BINARY_DIR}/data")
+    add_test(NAME engine COMMAND engine_tests)
+    set_tests_properties(engine PROPERTIES TIMEOUT 120)
+endif()
