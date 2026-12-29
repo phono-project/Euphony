@@ -136,7 +136,15 @@ python3 tools/traditional.py
 ctest --test-dir build/traditional --output-on-failure
 ```
 
-不设置上述环境变量可只测试 libime 和模拟推理。Omit the environment variables for local libime and injected-inference tests.
+省略模型和基础词典路径时仍测试真实 SQLite 词库。Linux x86_64 未指定 SDK 时，构建脚本自动获取锁定的版本。
+
+Without model and dictionary fixtures, tests still exercise the real SQLite lexicon. On Linux x86_64 the build script fetches the pinned SDK unless a local SDK is specified.
+
+### User dictionary checks / 用户词库验证
+
+Broker 立即更新规则索引，后台按顺序写入。写入失败时，下一次请求按该词最后成功保存的状态恢复，设置页显示错误。切换模型前会停止编码并释放旧绑定，兼容的编码可复用。用隔离目录运行 `lexicon_storage` 可验证损坏的旧文件、删空后重启、写入故障和退出时的待写操作。提供真实模型时还会模拟旧编码标识，检查重新编码及词频保留。`engine_tests` 覆盖批量编码期间增删词条和切换模型。
+
+The broker updates rule matches immediately and persists changes in order. On failure the next request reconciles the entry with its last confirmed state. Settings reports the error. Model changes stop encoding and release the old binding before reusing compatible codes. The isolated `lexicon_storage` test covers malformed legacy data, restart after deletion, failed writes and shutdown with pending changes. With a real model it simulates an older encoding ID and verifies re-encoding and frequency retention. `engine_tests` exercises edits and model changes during batch encoding.
 
 ## 诊断 / Diagnostics
 

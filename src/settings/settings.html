@@ -217,8 +217,16 @@
               <label class="toggle"><input id="prefer-unigram-single-syllable" data-key="prefer_unigram_single_syllable" type="checkbox" aria-label="无上下文单字优先词频" checked><span></span></label>
             </div>
             <div class="row">
-              <div class="row-label"><label for="user-words-enabled">启用用户词</label><p>关闭后不使用用户词和记忆排序，已保存的记忆仍保留。是否记录新词由「记住词库选择」控制。</p></div>
+              <div class="row-label"><label for="user-words-enabled">启用用户词</label><p>关闭后停止召回和学习，保留已有记录。如只想停止学习，请关闭「记住词库选择」。</p></div>
               <label class="toggle"><input id="user-words-enabled" data-key="user_words_enabled" type="checkbox" aria-label="启用用户词" checked><span></span></label>
+            </div>
+            <div class="row">
+              <div class="row-label"><label for="user-word-mode">用户词召回方式</label><p>规则直接显示匹配项。模型使用编码后的用户词辅助生成。混合模式同时使用两者。</p></div>
+              <select id="user-word-mode" data-key="user_word_mode"><option value="hybrid">混合</option><option value="rules">仅规则</option><option value="model">仅模型</option></select>
+            </div>
+            <div class="row">
+              <div class="row-label"><label for="pause-user-encoding">暂停后台编码</label><p>保留已完成的编码，恢复后继续。重建期间仍可使用规则召回。</p><p role="status" id="lexicon-status"></p></div>
+              <label class="toggle"><input id="pause-user-encoding" data-key="pause_user_encoding" type="checkbox" aria-label="暂停后台编码"><span></span></label>
             </div>
             <div class="row">
               <div class="row-label"><label for="user-words-first">用户词优先</label><p>开启时用户词可排在模型结果之前；关闭后排在模型结果之后。</p></div>
@@ -346,7 +354,7 @@
     const defaults = {
       model_directory:'', dictionary_path:'', language_model_path:'data/zh_CN.lm', input_mode:'pinyin',
       theme:'system', background_color:'#FAFBFF', dark_background_color:'#282828', dark_model_candidate_color:'#204532', dark_user_candidate_color:'#442D50', show_preedit:false, shuangpin_scheme:'xiaohe', page_size:5, candidate_layout:'vertical', model_candidate_color:'#DFF2E5', user_candidate_color:'#FBE4EC', model_enabled:true, use_surrounding:true,
-      model_in_split_mode:true, prefer_unigram_single_syllable:true, user_words_exact_only:true, user_words_enabled:true, user_words_first:true, english_words_first:true, english_min_letters:6, english_max_distance:1, english_dictionary_path:'', english_candidate_color:'#FFF2C6', dark_english_candidate_color:'#514627',
+      model_in_split_mode:true, prefer_unigram_single_syllable:true, user_words_exact_only:true, user_words_enabled:true, user_word_mode:"hybrid", pause_user_encoding:false, user_words_first:true, english_words_first:true, english_min_letters:6, english_max_distance:1, english_dictionary_path:'', english_candidate_color:'#FFF2C6', dark_english_candidate_color:'#514627',
       history_characters:256, learning:true, invalid_input:'pass', context_slots:4,
       full_width:false, full_width_digits:false, full_width_symbols:false, chinese_punctuation:true,
       engine:{schema_version:'1.0', dictionaries:[], tokenizer:{use_segmenter:true, segment_mode:'safe', repair:false,
@@ -510,7 +518,25 @@
     let statusTimer;
     function showStatus(config, status = {}) {
       clearTimeout(statusTimer);
-      if (config.model_enabled && config.model_directory && !status.model_ready && !status.model_error) {
+      const lex = status.user_lexicon || {};
+      const encoding = config.user_words_enabled && config.user_word_mode !== 'rules' && config.model_enabled && status.model_ready;
+      const info = [`用户词 ${lex.words || 0} 条`];
+      if (lex.available === false) info.push('词库无法打开，请检查用户目录和旧词库文件');
+      if (lex.write_failed) info.push('写入失败，已回退到上次保存的记录');
+      if (lex.skipped) info.push(`迁移时跳过 ${lex.skipped} 条无效记录，原文件已保留`);
+      if (lex.pending_keys) info.push('正在保存');
+      if (encoding && lex.available) {
+        if (lex.encoding_failed) info.push('编码失败，请重新加载模型与词典');
+        else {
+          info.push(`已编码 ${lex.encoded || 0} 条`);
+          if (lex.unsupported) info.push(`${lex.unsupported} 条不支持编码`);
+          if (lex.pending) info.push(`${config.pause_user_encoding ? '已暂停，' : ''}待编码 ${lex.pending} 条`);
+        }
+      }
+      $('lexicon-status').textContent = info.join(' · ');
+      if ((config.model_enabled && config.model_directory && !status.model_ready && !status.model_error) ||
+          lex.pending_keys || (encoding && lex.available && !lex.encoding_failed &&
+          (lex.running || (lex.pending && !config.pause_user_encoding)))) {
         statusTimer = setTimeout(async () => {
           if (saved !== config || busy) return;
           try {

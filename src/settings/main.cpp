@@ -532,7 +532,7 @@ private:
             const fields = document.getElementById('fields');
             if (!fields || fields.disabled) return {ready:false};
             const ids = ['input-mode','shuangpin-scheme','page-size','candidate-layout','model-candidate-color','user-candidate-color','invalid-input','learning',
-                'model-enabled','prefer-unigram-single-syllable','user-words-exact-only','user-words-enabled','user-words-first','model-directory','model-dictionaries','beam-size','reload-model','dictionary-path','language-model-path','english-dictionary-path','english-min-letters','english-max-distance','english-words-first','english-candidate-color','dark-english-candidate-color','use-surrounding',
+                'model-enabled','prefer-unigram-single-syllable','user-words-exact-only','user-words-enabled','user-words-first','user-word-mode','pause-user-encoding','lexicon-status','model-directory','model-dictionaries','beam-size','reload-model','dictionary-path','language-model-path','english-dictionary-path','english-min-letters','english-max-distance','english-words-first','english-candidate-color','dark-english-candidate-color','use-surrounding',
                 'history-characters','context-slots','chinese-punctuation','full-width','full-width-digits','full-width-symbols','lowercase-ascii','normalize-v','separators',
                 'max-pinyin-chars','max-context-length','max-history-length','max-pinyin-length',
                 'slack-interval','min-accept-context','trial-ratio','decay-alpha','decay-lambda'];
