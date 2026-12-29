@@ -26,6 +26,9 @@ void Worker::submit(Request request, Completion completion) {
         if (stopping_) { request.cancelled->store(true); return; }
         if (running_ && runningContext_ == request.contextId) running_->store(true);
         std::erase_if(pending_, [&](Job &job) {
+            // A closed session never reuses its ID. Do not retain its input
+            // behind a long model load while other sessions keep submitting.
+            if (job.request.cancelled->load()) return true;
             if (job.request.contextId != request.contextId) return false;
             job.request.cancelled->store(true);
             return true;

@@ -16,6 +16,11 @@ public:
     ~Engine();
     Engine(const Engine&) = delete;
     Engine& operator=(const Engine&) = delete;
+    // Prepare files outside the broker lock. Apply serially, taking the latest
+    // learning snapshot immediately before persistence and publication.
+    struct Change;
+    static std::shared_ptr<Change> prepare(const nlohmann::json& current, nlohmann::json next);
+    void apply(Change& change, const std::function<void()>& persist);
     nlohmann::json handle(const nlohmann::json& request);
 private:
     struct Impl;

@@ -237,7 +237,7 @@
             <div class="path-field">
               <label for="dictionary-path">libime 来源词库</label>
               <div class="path-input"><input id="dictionary-path" data-key="dictionary_path" type="text" placeholder="libime.tsv" spellcheck="false" autocomplete="off"><button type="button" class="button small" data-pick="dictionary_path">选择文件</button></div>
-              <p class="hint">使用随程序提供的词库文本（.tsv / .txt），个人学习单独保存。</p>
+              <p class="hint">随附词库使用 libime。自定义 TSV / TXT 词库使用兼容模式，个人学习单独保存。</p>
             </div>
             <div class="path-field">
               <label for="language-model-path">libime KenLM 语言模型</label>
@@ -504,7 +504,7 @@
       $('model-status').textContent = !config.model_enabled ? '已关闭 · 使用词库候选' : modelReady ? '模型已就绪' : modelError ? '模型加载失败' : '模型尚未加载';
       $('model-detail').textContent = modelError || (config.model_directory ? config.model_directory.split(/[\\/]/).filter(Boolean).pop() : '尚未选择模型目录');
       $('dictionary-dot').className = 'dot ' + (dictionaryReady ? 'ready' : dictionaryError ? 'error' : 'warning');
-      $('dictionary-status').textContent = dictionaryReady ? '词库已就绪' : dictionaryError ? '词库加载失败' : '词库尚未就绪';
+      $('dictionary-status').textContent = dictionaryReady ? (status.traditional_backend === 'libime' ? '词库已就绪 · libime' : '词库已就绪 · 兼容模式') : dictionaryError ? '词库加载失败' : '词库尚未就绪';
       $('english-dictionary-detail').textContent = status.english_dictionary_error || (status.english_dictionary_ready ? `英文词典已就绪 · ${status.english_dictionary_entries} 条` : '英文词典未启用');
       $('dictionary-detail').textContent = dictionaryError || (config.dictionary_path ? config.dictionary_path.split(/[\\/]/).pop() : '尚未选择系统词库');
       $('language-model-dot').className = 'dot ' + (languageModelReady ? 'ready' : languageModelError ? 'error' : config.language_model_path ? 'warning' : '');

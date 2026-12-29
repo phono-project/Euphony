@@ -4,7 +4,10 @@
 #include "presentation.h"
 #include "shuangpin.h"
 #include "worker.h"
+#include "traditional_runtime.h"
+#ifdef _WIN32
 #include "common/win_util.h"
+#endif
 #include <algorithm>
 #include <deque>
 #include <filesystem>
@@ -34,8 +37,8 @@ struct CandidateSnapshot {
     bool awaitingModel = false;
 };
 struct State {
-    uint64_t id = 0, generation = 0, candidateGeneration = 0, nextCandidateGeneration = 0, lastSeq = 0;
-    bool hasSeq = false, pending = false, frozen = false, sensitive = false, contextDisabled = false;
+    uint64_t id = 0, generation = 0, candidateGeneration = 0, lastSeq = 0;
+    bool hasSeq = false, pending = false, frozen = false, contextDisabled = false;
     // Freezing cancels inference but keeps the displayed list's learning eligibility.
     bool awaitingModel = false;
     std::string raw, history, error, candidateSource = "dictionary";
@@ -45,6 +48,10 @@ struct State {
     std::vector<Selection> selected;
     std::vector<Candidate> candidates, dictionary;
     std::optional<CandidateSnapshot> previousCandidates;
+    std::unique_ptr<Traditional::Context> decoder;
+    bool refresh = false;
+    int pageSize = 5;
+    std::string layout;
     Cancellation cancelled;
     std::vector<std::string> pendingPrefixes;
     std::string selectedText() const {
@@ -52,58 +59,127 @@ struct State {
     }
 };
 struct Completion { std::string session; uint64_t generation; Cancellation cancelled; Result result; };
+std::filesystem::path directory() {
+#ifdef _WIN32
+    return module_directory();
+#else
+    return std::filesystem::current_path();
+#endif
 }
-struct Engine::Impl {
-    json config;
+std::string pathString(const std::filesystem::path& file) {
+    const auto bytes=file.u8string();
+    return {reinterpret_cast<const char*>(bytes.data()),bytes.size()};
+}
+struct Resources {
     std::unique_ptr<Dictionary> dictionary;
-    std::unique_ptr<EnglishDictionary> englishDictionary;
     std::shared_ptr<const LanguageModel> languageModel;
     std::unique_ptr<ShuangpinProfile> shuangpin;
-    Core core;
-    Worker worker;
+    std::unique_ptr<Traditional> traditional;
+    std::string dictionaryError, languageModelError;
+    std::filesystem::path learningFile;
+
+    explicit Resources(const json& config) {
+        const auto data = directory() / "data";
+        const auto path = std::filesystem::u8path(config.value("dictionary_path",""));
+        const auto lm = config.value("language_model_path","");
+        const auto scheme = config.value("input_mode","pinyin")=="shuangpin"
+            ? config.value("shuangpin_scheme","xiaohe") : std::string{};
+        const auto user = config.value("user_directory","");
+        if (!user.empty()) learningFile = std::filesystem::u8path(user) / "learning.json";
+        std::error_code error;
+        const bool bundled = std::filesystem::equivalent(path,data / "libime.tsv",error);
+        if (bundled && !lm.empty() && !lm.ends_with(".arpa")) {
+            try {
+                auto runtime = std::make_unique<Traditional>(directory(),pathString(data/"sc.dict"),lm,scheme);
+                auto rules = std::make_unique<Dictionary>(data/"mixed.tsv");
+                rules->loadReadings(path);
+                if (!scheme.empty()) shuangpin = std::make_unique<ShuangpinProfile>(*runtime);
+                dictionary = std::move(rules);
+                traditional = std::move(runtime);
+                return;
+            } catch (const std::exception& e) { dictionaryError = e.what(); }
+        }
+        // Keep custom TSV and missing-resource recovery compatible with older installs.
+        try {
+            dictionary = std::make_unique<Dictionary>(path);
+            if (!scheme.empty()) shuangpin = std::make_unique<ShuangpinProfile>(scheme,dictionary->syllables());
+        } catch (const std::exception& e) { dictionaryError = e.what(); }
+        try {
+            if (lm.empty()) throw std::runtime_error("Set the libime language model path");
+            languageModel = std::make_shared<LanguageModel>(std::filesystem::u8path(lm));
+            if (dictionary) dictionary->setLanguageModel(languageModel);
+        } catch (const std::exception& e) { languageModelError = e.what(); }
+    }
+    void attachLearning(const json& config, const Resources* previous = nullptr) {
+        if (!dictionary) return;
+        if (previous && previous->dictionary && previous->learningFile==learningFile)
+            dictionary->copyLearning(*previous->dictionary);
+        else if (!learningFile.empty()) dictionary->loadLearning(learningFile);
+        dictionary->setUserWordsExactOnly(config.value("user_words_exact_only",true));
+        dictionary->setUserWordsEnabled(config.value("user_words_enabled",true));
+        if (!traditional) return;
+        for (const auto& [key,count] : dictionary->selections()) {
+            const auto split=key.find('\t');
+            if (count && split!=key.npos) traditional->userWord(key.substr(0,split),key.substr(split+1),true);
+        }
+        traditional->enable(config.value("user_words_enabled",true));
+    }
+};
+std::unique_ptr<EnglishDictionary> loadEnglish(const json& config) {
+    const auto path = config.value("english_dictionary_path","");
+    return path.empty() ? nullptr : std::make_unique<EnglishDictionary>(std::filesystem::u8path(path));
+}
+bool changed(const json& a, const json& b, std::initializer_list<const char*> keys) {
+    for (auto key : keys)
+        if (a.contains(key)!=b.contains(key) || (a.contains(key) && a.at(key)!=b.at(key))) return true;
+    return false;
+}
+}
+struct Engine::Change {
+    json next;
+    std::unique_ptr<Resources> resources;
+    std::unique_ptr<EnglishDictionary> english;
+    bool replaceEnglish = false;
+    bool replaceModel = false;
+};
+struct Engine::Impl : Resources {
+    json config;
+    std::unique_ptr<EnglishDictionary> englishDictionary;
+    std::unique_ptr<Core> core;
     std::unordered_map<std::string, State> states;
-    uint64_t nextId = 1;
+    uint64_t nextId = 1, nextCandidateGeneration = 0;
     std::mutex completionsMutex;
     std::deque<Completion> completions;
-    std::string dictionaryError, modelError, languageModelError, englishDictionaryError;
+    std::string modelError, englishDictionaryError;
     bool modelReady = false;
-    std::filesystem::path learningFile;
-    explicit Impl(json settings, Worker::Inference inference = {}) : config(std::move(settings)),
-        worker(inference ? std::move(inference) : Worker::Inference([this](const Request& request) { return core.infer(request); })) {
-        try {
-            dictionary = std::make_unique<Dictionary>(std::filesystem::path(wide(config.value("dictionary_path", ""))));
-            dictionary->setUserWordsExactOnly(config.value("user_words_exact_only", true));
-            dictionary->setUserWordsEnabled(config.value("user_words_enabled", true));
-            shuangpin = std::make_unique<ShuangpinProfile>(config.value("shuangpin_scheme", "xiaohe"), dictionary->syllables());
-            if (!config.value("user_directory", "").empty()) {
-                learningFile = std::filesystem::path(wide(config.value("user_directory", ""))) / "learning.json";
-                dictionary->loadLearning(learningFile);
-            }
-        } catch (const std::exception& error) { dictionaryError = error.what(); }
-        try {
-            const auto path = config.value("language_model_path", "");
-            if (path.empty()) languageModelError = "Set the official libime KenLM language model path in Euphony settings";
-            else {
-                languageModel = std::make_shared<LanguageModel>(std::filesystem::path(wide(path)));
-                if (dictionary) dictionary->setLanguageModel(languageModel);
-            }
-        } catch (const std::exception& error) { languageModelError = error.what(); }
-        try {
-            const auto path=config.value("english_dictionary_path", "");
-            if (!path.empty()) englishDictionary=std::make_unique<EnglishDictionary>(std::filesystem::path(wide(path)));
-        } catch (const std::exception& error) { englishDictionaryError=error.what(); }
-        if (config.value("model_enabled", true)) {
-            if (config.value("model_directory", "").empty())
-                modelError = "Set the model package directory in Euphony settings";
-            else {
-                Request warmup; warmup.settings = coreSettings();
-                const auto cancellation = warmup.cancelled;
-                worker.submit(std::move(warmup), [this, cancellation](Result result) {
-                    std::lock_guard lock(completionsMutex);
-                    completions.push_back({{}, 0, cancellation, std::move(result)});
-                });
-            }
+    Cancellation warmupToken;
+    Worker worker;
+    explicit Impl(json settings, Worker::Inference inference = {}) : Resources(settings), config(std::move(settings)),
+        worker([this, infer=std::move(inference)](const Request& request) {
+            if (request.settings.model.empty()) { core.reset(); return Result{}; }
+            if (infer) return infer(request);
+            if (!core) core = std::make_unique<Core>();
+            return core->infer(request);
+        }) {
+        attachLearning(config);
+        try { englishDictionary = loadEnglish(config); }
+        catch (const std::exception& error) { englishDictionaryError=error.what(); }
+        warmup();
+    }
+    void warmup() {
+        if (warmupToken) warmupToken->store(true);
+        modelReady = false;
+        modelError.clear();
+        Request request;
+        if (config.value("model_enabled",true)) {
+            request.settings = coreSettings();
+            if (request.settings.model.empty()) modelError = "Set the model package directory in Euphony settings";
         }
+        warmupToken = request.cancelled;
+        worker.submit(std::move(request), [this, cancellation=warmupToken](Result result) {
+            std::lock_guard lock(completionsMutex);
+            completions.push_back({{},0,cancellation,std::move(result)});
+        });
     }
     ~Impl() {
         worker.stop();
@@ -114,15 +190,35 @@ struct Engine::Impl {
     Settings coreSettings() const {
         auto engine = config.value("engine", json{{"schema_version", "1.0"}});
         engine["tokenizer"]["use_segmenter"] = config.value("input_mode", "pinyin") == "pinyin";
-        return {config.value("model_directory", ""), utf8((module_directory() / L"phono_core.dll").wstring()), engine.dump(),
+        return {config.value("model_directory", ""), pathString(directory() / "phono_core.dll"), engine.dump(),
             config.value("context", json{{"schema_version", "1.0"}}).dump(), config.value("context_slots", 4)};
     }
-    int pageSize() const { return std::clamp(config.value("page_size", 5), 3, 10); }
     size_t historyLimit() const { return static_cast<size_t>(std::clamp(config.value("history_characters", 256), 0, 8192)); }
     void cancel(State& state, bool freeze = false) {
         if (state.cancelled) state.cancelled->store(true);
         state.pending = false;
         if (freeze) state.frozen = true;
+    }
+    void invalidate(State& state) {
+        cancel(state);
+        ++state.generation;
+        state.decoder.reset();
+        state.previousCandidates.reset();
+        state.candidates.clear();
+        state.dictionary.clear();
+        state.candidateGeneration=++nextCandidateGeneration;
+        state.selection=0;
+        state.frozen=state.awaitingModel=false;
+        state.refresh=!state.raw.empty();
+    }
+    void invalidateDeletedWord(const std::string& pinyin, const std::string& text) {
+        // Copies already presented by TSF outlive the DLL's revision. Retire
+        // affected lists too, so a stale click cannot learn a deleted word again.
+        for (auto& [name,other] : states) {
+            if (std::any_of(other.dictionary.begin(),other.dictionary.end(),[&](const auto& c) {
+                return c.user && c.pinyin==pinyin && c.commit==text;
+            })) invalidate(other);
+        }
     }
     CandidateSnapshot candidateSnapshot(State& state) {
         return {state.candidateGeneration,state.selection,state.candidateSource,std::move(state.candidates),state.awaitingModel};
@@ -130,10 +226,10 @@ struct Engine::Impl {
     void candidateIdentity(State& state,const CandidateSnapshot& previous) {
         auto input=state.selectedText();input+='\0';input+=state.raw;
         if(input!=state.candidateInput || previous.candidates!=state.candidates) {
-            if(input==state.candidateInput && !state.sensitive && !previous.candidates.empty())
+            if(input==state.candidateInput && !previous.candidates.empty())
                 state.previousCandidates=previous;
             else state.previousCandidates.reset();
-            state.candidateGeneration=++state.nextCandidateGeneration;state.candidateInput=std::move(input);
+            state.candidateGeneration=++nextCandidateGeneration;state.candidateInput=std::move(input);
         }
     }
     void freezePresentedCandidates(const json& request) {
@@ -157,7 +253,7 @@ struct Engine::Impl {
             interaction=index>=0 && static_cast<size_t>(index)<candidates.size();
         } else if(key.size()==1 && key[0]>='0' && key[0]<='9' && !request.value("shift",false)) {
             const auto slot=key[0]=='0'?9:key[0]-'1';
-            interaction=(selection/pageSize())*pageSize()+slot<candidates.size();
+            interaction=(selection/state.pageSize)*state.pageSize+slot<candidates.size();
         }
         // The user is operating the list already shown by TSF. Cancel queued
         // inference before draining it so a just-finished result cannot replace
@@ -217,7 +313,7 @@ struct Engine::Impl {
             auto found = states.find(completion.session);
             if (found == states.end()) continue;
             auto& state = found->second;
-            if (state.generation != completion.generation || state.frozen || state.sensitive || state.raw.empty()) continue;
+            if (state.cancelled != completion.cancelled || state.generation != completion.generation || state.frozen || state.raw.empty()) continue;
             state.pending = false;
             state.error = completion.result.error;
             auto previous=candidateSnapshot(state);
@@ -248,26 +344,21 @@ struct Engine::Impl {
             ++state.generation;
         }
     }
+    static bool blankPrefix(std::string_view prefix) {
+        while (!prefix.empty()) {
+            if (prefix.starts_with("\u200b")) prefix.remove_prefix(3);
+            else if (std::string_view(" \t\r\n").find(prefix.front())!=prefix.npos) prefix.remove_prefix(1);
+            else return false;
+        }
+        return true;
+    }
     void synchronizeHistory(State& state, const json& request) {
         state.contextDisabled = request.value("context_disabled",false);
         if (state.contextDisabled) {
             if (!state.history.empty()) { cancel(state); ++state.generation; }
             state.history.clear(); state.pendingPrefixes.clear();
+            return;
         }
-        const bool sensitive = request.value("sensitive", false);
-        if (sensitive != state.sensitive) {
-            cancel(state);
-            state.history.clear(); state.pendingPrefixes.clear();
-            state.sensitive = sensitive;
-            state.previousCandidates.reset();
-            state.error.clear();
-            auto previous=candidateSnapshot(state);state.candidates = state.dictionary;
-            state.awaitingModel=false;
-            state.candidateSource="dictionary";
-            candidateIdentity(state,previous);
-            ++state.generation;
-        }
-        if (sensitive || state.contextDisabled) { state.history.clear(); state.pendingPrefixes.clear(); return; }
         if (!config.value("use_surrounding", true) || !request.value("context_valid", false)) return;
         // The TSF host supplies only the prefix before the composition/caret.
         // Before the host reflects a commit, a blank or older prefix can
@@ -275,7 +366,7 @@ struct Engine::Impl {
         auto prefix = utf8Tail(request.value("surrounding", ""), historyLimit());
         if (!state.pendingPrefixes.empty()) {
             if (prefix == state.history) state.pendingPrefixes.clear();
-            else if (wide(prefix).find_first_not_of(L" \t\r\n\u200b") == std::wstring::npos ||
+            else if (blankPrefix(prefix) ||
                 std::find(state.pendingPrefixes.begin(), state.pendingPrefixes.end(), prefix) != state.pendingPrefixes.end()) return;
             else state.pendingPrefixes.clear();
         }
@@ -288,7 +379,7 @@ struct Engine::Impl {
         }
     }
     void record(State& state, const std::string& commit) {
-        if (state.sensitive || state.contextDisabled) { state.history.clear(); state.pendingPrefixes.clear(); return; }
+        if (state.contextDisabled) { state.history.clear(); state.pendingPrefixes.clear(); return; }
         if (commit.empty()) return;
         if (state.pendingPrefixes.empty()) state.pendingPrefixes.push_back(state.history);
         state.history = utf8Tail(state.history + commit, historyLimit());
@@ -304,6 +395,76 @@ struct Engine::Impl {
     }
     std::vector<DictionaryCandidate> dictionaryCandidates(State& state, ShuangpinConversion* converted, bool* unigramOnly) {
         if (!dictionary || state.raw.empty() || !state.cursor) return {};
+        if (!traditional) return ruleCandidates(state,converted,unigramOnly);
+        bool ignored=false;
+        auto rules=ruleCandidates(state,converted,&ignored);
+        auto raw=state.raw.substr(0,state.cursor);
+        const bool pairs=bool(shuangpin);
+        std::string keys;
+        std::vector<size_t> ends;
+        if (pairs) {
+            for (const auto& token : converted->tokens) {
+                if (!keys.empty() && token.begin>ends.back()) {
+                    keys+='\'';
+                    ends.push_back(token.begin);
+                }
+                for (auto i=token.begin; i<token.end; ++i) {
+                    keys+=raw[i]; ends.push_back(i+1);
+                }
+            }
+        } else keys=normalizedPinyin(raw);
+        if (keys.empty()) return rules;
+        std::vector<DictionaryCandidate> rows;
+        try {
+            if (!state.decoder) state.decoder=std::make_unique<Traditional::Context>(*traditional);
+            rows=state.decoder->lookup(keys,state.history+state.selectedText());
+        } catch (const std::exception& error) {
+            state.decoder.reset();
+            state.error=error.what();
+            return rules;
+        }
+        for (auto& row : rows) {
+            if (pairs) row.consumed=ends.at(row.consumed-1);
+            if (row.complete) row.consumed=raw.size();
+            if (pairs) {
+                row.predictive = std::any_of(converted->tokens.begin(),converted->tokens.end(),
+                    [&](const auto& token){return token.begin<row.consumed && token.end-token.begin!=2;});
+            } else {
+                std::string flat=row.pinyin, spelling=keys.substr(0,row.consumed);
+                std::erase(flat,'\'');
+                std::erase(spelling,'\'');
+                row.predictive=flat!=spelling;
+            }
+        }
+        const bool single=pairs ? converted->invalid.empty() && converted->tokens.size()==1 &&
+            converted->tokens.front().end-converted->tokens.front().begin==2 : dictionary->syllables().contains(keys);
+        if (single && config.value("prefer_unigram_single_syllable",true) && state.history.empty() &&
+                state.selected.empty() && state.cursor==state.raw.size()) {
+            auto exact=[&](const auto& row) {
+                return row.complete && !row.predictive && utf8Tail(row.text,1)==row.text &&
+                    (!pairs || std::find(converted->tokens.front().alternatives.begin(),
+                     converted->tokens.front().alternatives.end(),row.pinyin)!=converted->tokens.front().alternatives.end());
+            };
+            if (std::any_of(rows.begin(),rows.end(),exact)) {
+                *unigramOnly=true;
+                std::erase_if(rows,[&](const auto& row){ return !exact(row); });
+                std::stable_sort(rows.begin(),rows.end(),[](const auto& a,const auto& b){ return a.score>b.score; });
+                rules.clear();
+            }
+        }
+        if (pairs && !rows.empty()) preferShuangpinReading(*converted,rows.front().pinyin);
+        rows.insert(rows.end(),rules.begin(),rules.end());
+        // Retain libime order among equally preferred candidates.
+        std::stable_sort(rows.begin(),rows.end(),[&](const auto& a,const auto& b) {
+            return dictionary->priority(a)>dictionary->priority(b);
+        });
+        std::unordered_set<std::string> seen;
+        std::erase_if(rows,[&](const auto& row) { return !seen.insert(row.text).second; });
+        if (rows.size()>64) rows.resize(64);
+        return rows;
+    }
+    std::vector<DictionaryCandidate> ruleCandidates(State& state, ShuangpinConversion* converted, bool* unigramOnly) {
+        if (!dictionary || state.raw.empty() || !state.cursor) return {};
         auto raw = state.raw.substr(0, state.cursor);
         const auto history = state.history + state.selectedText();
         const bool preferUnigram = languageModel && config.value("prefer_unigram_single_syllable", true) &&
@@ -311,6 +472,7 @@ struct Engine::Impl {
         if (config.value("input_mode", "pinyin") != "shuangpin" || !shuangpin) {
             raw = normalizedPinyin(std::move(raw));
             *unigramOnly = preferUnigram && dictionary->syllables().contains(raw);
+            if (traditional) return dictionary->rules(raw);
             auto candidates = dictionary->lookup(raw, 64, history, *unigramOnly);
             // A syllable without a single-character entry cannot satisfy the
             // requested route; preserve the normal model path in that case.
@@ -339,7 +501,7 @@ struct Engine::Impl {
         auto collect = [&](bool onlyUnigram) {
             for (const auto& spelling : spellings) {
                 const auto syllables = splitPinyin(spelling);
-                for (auto candidate : dictionary->lookup(spelling, 64, history, onlyUnigram)) {
+                for (auto candidate : traditional ? dictionary->rules(spelling) : dictionary->lookup(spelling, 64, history, onlyUnigram)) {
                     // Completed pairs have already specified their syllables. Reject the
                     // dictionary's full-pinyin completions and alternate internal splits.
                     if (fullyTyped && std::string_view(spelling).substr(0, candidate.consumed) != candidate.pinyin)
@@ -380,6 +542,7 @@ struct Engine::Impl {
         return all;
     }
     void update(const std::string& session, State& state) {
+        state.refresh=false;
         cancel(state);
         ++state.generation;
         auto previous=candidateSnapshot(state);
@@ -409,7 +572,7 @@ struct Engine::Impl {
         candidateIdentity(state,previous);
         if (!dictionaryError.empty()) state.error = dictionaryError;
         const auto maxChars = config.value("engine", json::object()).value("tokenizer", json::object()).value("max_pinyin_chars", 128);
-        if (unigramOnly || !config.value("model_enabled", true) || state.raw.empty() || state.sensitive ||
+        if (unigramOnly || !config.value("model_enabled", true) || state.raw.empty() ||
             (!state.selected.empty() && !config.value("model_in_split_mode", true)) ||
             state.cursor != state.raw.size() || state.raw.size() > static_cast<size_t>(maxChars)) return;
         if (config.value("model_directory", "").empty()) { state.error = modelError; return; }
@@ -435,6 +598,7 @@ struct Engine::Impl {
     void clear(State& state) {
         auto previous=candidateSnapshot(state);
         cancel(state); ++state.generation;
+        state.decoder.reset(); state.refresh=false;
         state.raw.clear(); state.selected.clear(); state.cursor = state.selection = 0;
         state.dictionary.clear(); state.candidates.clear(); state.error.clear(); state.frozen = false;
         state.awaitingModel = false;
@@ -466,14 +630,18 @@ struct Engine::Impl {
         state.cursor = state.raw.size();
         if (state.raw.empty()) {
             const auto sentence=state.selectedText();
-            if(config.value("learning",true) && !state.sensitive && dictionary) {
+            if(config.value("learning",true) && dictionary) {
                 std::string pinyin;
                 for(const auto& selected:state.selected) {
                     if(!selected.learnable || selected.pinyin.empty()){pinyin.clear();break;}
                     if(!pinyin.empty())pinyin+='\'';
                     pinyin+=selected.pinyin;
                 }
-                if(!pinyin.empty())dictionary->learn(pinyin,sentence);
+                if (!pinyin.empty()) {
+                    dictionary->learn(pinyin,sentence);
+                    if (traditional && dictionary->frequency(pinyin,sentence)==1)
+                        traditional->userWord(pinyin,sentence,true);
+                }
                 if(!learningFile.empty()){try{dictionary->saveLearning(learningFile);}catch(...){}}
             }
             commit(state, output, sentence);
@@ -487,7 +655,6 @@ struct Engine::Impl {
         state.raw.insert(0, selected.source); state.cursor = selected.source.size();
     }
     std::optional<std::string> punctuation(State& state, const std::string& key) {
-        if (state.sensitive) return std::nullopt;
         const auto fullwidth = [&]() -> std::optional<std::string> {
             if (!config.value("full_width",false)) return std::nullopt;
             if (key == "Space" || key == " ") return "　";
@@ -548,10 +715,10 @@ struct Engine::Impl {
             cancel(state,true);
             const bool previous = key == "PageUp" || key == "-" || key == "_" || (key == "Tab" && shift);
             const auto count = state.candidates.size();
-            const auto page = state.selection / pageSize();
+            const auto page = state.selection / state.pageSize;
             if (count) {
-                const auto pages = (count + pageSize() - 1) / pageSize();
-                state.selection = (previous ? (page + pages - 1) % pages : (page + 1) % pages) * pageSize();
+                const auto pages = (count + state.pageSize - 1) / state.pageSize;
+                state.selection = (previous ? (page + pages - 1) % pages : (page + 1) % pages) * state.pageSize;
             }
             ++state.generation; return true;
         }
@@ -563,14 +730,14 @@ struct Engine::Impl {
             if (state.raw.size() >= static_cast<size_t>(maxChars)) return true;
             state.raw.insert(state.cursor,key); state.cursor += key.size(); update(session,state); return true;
         }
-        if (state.raw.empty()) {
+        if (state.raw.empty() && state.selected.empty()) {
             if (auto converted = punctuation(state,key)) { commit(state,output,*converted); return true; }
             // Passing an ordinary application key invalidates local prediction.
             state.history.clear(); state.pendingPrefixes.clear(); return false;
         }
         if (key.size()==1 && key[0]>='0' && key[0]<='9' && !shift) {
             const auto slot = key[0]=='0' ? 9 : key[0]-'1';
-            return select(session,state,(state.selection/pageSize())*pageSize()+slot,output);
+            return select(session,state,(state.selection/state.pageSize)*state.pageSize+slot,output);
         }
         if (key == "Space") {
             if (!select(session,state,state.selection,output)) commit(state,output,state.selectedText()+state.raw);
@@ -578,13 +745,21 @@ struct Engine::Impl {
         }
         if (key == "Enter") { commit(state,output,state.selectedText()+state.raw); return true; }
         if (key == "Escape") { clear(state); return true; }
-        if (key == "Delete" && state.selection < state.candidates.size() && state.candidates[state.selection].user) {
-            if (request.contains("candidate_generation") && request.at("candidate_generation").get<uint64_t>() != state.candidateGeneration) return false;
-            const auto candidate = state.candidates[state.selection];
-            dictionary->forget(candidate.pinyin,candidate.commit);
-            if (!learningFile.empty()) dictionary->saveLearning(learningFile);
-            update(session,state);
-            return true;
+        if (key == "Delete" && state.selection < state.candidates.size() && dictionary) {
+            const auto& displayed = state.candidates[state.selection];
+            const auto user=std::find_if(state.dictionary.begin(),state.dictionary.end(),[&](const auto& row) {
+                return row.user && row.commit==displayed.commit && row.consumed==displayed.consumed;
+            });
+            if (user!=state.dictionary.end()) {
+                if (request.contains("candidate_generation") && request.at("candidate_generation").get<uint64_t>() != state.candidateGeneration) return false;
+                const auto reading=user->pinyin, word=user->commit;
+                dictionary->forget(reading,word);
+                if (traditional) traditional->userWord(reading,word,false);
+                invalidateDeletedWord(reading,word);
+                if (!learningFile.empty()) dictionary->saveLearning(learningFile);
+                update(session,state);
+                return true;
+            }
         }
         if (key == "Up" || key == "Down") {
             cancel(state,true);
@@ -625,7 +800,7 @@ struct Engine::Impl {
         return {{"version",1},{"session",session},{"seq",seq},{"eaten",eaten},{"preedit",prefix+state.raw},
             {"cursor",utf16Length(prefix+state.raw.substr(0,state.cursor))},{"commit",commit},
             {"commit_cursor_back",state.commitCursorBack},{"candidates",std::move(candidates)},
-            {"selection",state.selection},{"page",state.selection/pageSize()},{"page_size",pageSize()},
+            {"selection",state.selection},{"page",state.selection/state.pageSize},{"page_size",state.pageSize},
             {"theme",config.value("theme","system")},
             {"background_color",config.value("background_color","#FAFBFF")},
             {"dark_background_color",config.value("dark_background_color","#282828")},
@@ -634,7 +809,7 @@ struct Engine::Impl {
             {"english_candidate_color",config.value("english_candidate_color","#FFF2C6")},
             {"dark_english_candidate_color",config.value("dark_english_candidate_color","#514627")},
             {"show_preedit",config.value("show_preedit",false)},
-            {"candidate_layout",config.value("candidate_layout", "vertical")},
+            {"candidate_layout",state.layout},
             {"model_candidate_color",config.value("model_candidate_color", "#DFF2E5")},
             {"user_candidate_color",config.value("user_candidate_color", "#FBE4EC")},
             {"generation",state.generation},{"candidate_generation",state.candidateGeneration},{"candidate_source",state.candidateSource},
@@ -645,26 +820,97 @@ Engine::Engine(const json& config) : impl_(std::make_unique<Impl>(config)) { }
 Engine::Engine(const json& config, std::function<Result(const Request&)> inference)
     : impl_(std::make_unique<Impl>(config,std::move(inference))) { }
 Engine::~Engine() = default;
+std::shared_ptr<Engine::Change> Engine::prepare(const json& current, json next) {
+    auto change=std::make_shared<Change>();
+    if (changed(current,next,{"dictionary_path","language_model_path","input_mode","user_directory"}) ||
+        (next.value("input_mode","pinyin")=="shuangpin" && changed(current,next,{"shuangpin_scheme"}))) {
+        change->resources=std::make_unique<Resources>(next);
+        auto& r=*change->resources;
+        if (!r.dictionaryError.empty()) throw std::runtime_error(r.dictionaryError);
+        if (changed(current,next,{"language_model_path"}) && !next.value("language_model_path","").empty()
+            && !r.languageModelError.empty()) throw std::runtime_error(r.languageModelError);
+    }
+    change->replaceEnglish=changed(current,next,{"english_dictionary_path"});
+    if (change->replaceEnglish) change->english=loadEnglish(next);
+    change->replaceModel=changed(current,next,{"engine","context","context_slots","model_directory","model_enabled","input_mode"});
+    change->next=std::move(next);
+    return change;
+}
+void Engine::apply(Change& change,const std::function<void()>& persist) {
+    auto& impl=*impl_;
+    const auto& next=change.next;
+    const bool historyChanged=changed(impl.config,next,{"history_characters","use_surrounding"});
+    const bool userChanged=changed(impl.config,next,{"user_words_enabled","user_words_exact_only"});
+    const bool refresh=change.resources || change.replaceModel || change.replaceEnglish || historyChanged ||
+        userChanged || changed(impl.config,next,{"invalid_input","prefer_unigram_single_syllable","model_in_split_mode",
+        "english_min_letters","english_max_distance","english_words_first","user_words_first","candidate_source_priority"});
+    if (change.resources) change.resources->attachLearning(next,&impl);
+    persist();
+    if (refresh) for (auto& [name,state] : impl.states) {
+        impl.invalidate(state);
+        if (historyChanged) {
+            state.history.clear();
+            state.pendingPrefixes.clear();
+        }
+        if (change.replaceModel || historyChanged) state.id=impl.nextId++;
+    }
+    // Leave replaced resources with the caller for destruction outside the lock.
+    if (change.resources) std::swap(static_cast<Resources&>(impl),*change.resources);
+    else if (userChanged && impl.dictionary) {
+        const bool enabled=next.value("user_words_enabled",true);
+        impl.dictionary->setUserWordsEnabled(enabled);
+        impl.dictionary->setUserWordsExactOnly(next.value("user_words_exact_only",true));
+        if (impl.traditional) impl.traditional->enable(enabled);
+    }
+    if (change.replaceEnglish) {
+        impl.englishDictionary.swap(change.english);
+        impl.englishDictionaryError.clear();
+    }
+    impl.config.swap(change.next);
+    if (change.replaceModel) impl.warmup();
+}
 json Engine::handle(const json& request) {
     auto& impl = *impl_;
-    impl.freezePresentedCandidates(request);
-    impl.drain();
-    if (request.value("op", "") == "status")
-        return {{"version",1},{"model_ready",impl.modelReady},{"dictionary_ready",bool(impl.dictionary)},
+    const auto op = request.value("op", "");
+    if (op=="status") {
+        impl.drain();
+        return {{"version",1},{"model_ready",impl.modelReady},{"traditional_backend",impl.traditional ? "libime" : "tsv"},
+            {"sessions",impl.states.size()},{"dictionary_ready",bool(impl.dictionary)},
             {"model_error",impl.modelError},{"dictionary_error",impl.dictionaryError},
-            {"language_model_ready",bool(impl.languageModel)},{"language_model_error",impl.languageModelError},
+            {"language_model_ready",bool(impl.languageModel || impl.traditional)},{"language_model_error",impl.languageModelError},
             {"english_dictionary_ready",bool(impl.englishDictionary)},{"english_dictionary_error",impl.englishDictionaryError},
             {"english_dictionary_entries",impl.englishDictionary ? impl.englishDictionary->size() : 0},
-            {"language_model_order",impl.languageModel ? impl.languageModel->order() : 0},
+            {"language_model_order",impl.languageModel ? impl.languageModel->order() : impl.traditional ? 3 : 0},
             {"dictionary_entries",impl.dictionary ? impl.dictionary->size() : 0}};
+    }
     const auto session = request.value("session", "");
     const auto seq = request.value("seq", uint64_t(0));
+    if (request.value("version",0)!=1 || session.empty() || session.size()>128)
+        throw std::runtime_error("Invalid engine protocol request");
+    const auto current=impl.states.find(session);
+    // TSF normally filters sensitive fields before IPC. Treat a sensitive
+    // frame as a session boundary even if a client reuses its session ID.
+    if (request.value("sensitive",false) ||
+        (current==impl.states.end() && (op=="close" || op=="reset" || op=="poll"))) {
+        if (current!=impl.states.end() && seq>current->second.lastSeq) {
+            impl.cancel(current->second);
+            impl.states.erase(current);
+        }
+        return {{"version",1},{"session",session},{"seq",seq},{"preedit",""},{"commit",""},
+            {"eaten",false},{"pending",false},{"candidates",json::array()}};
+    }
+    impl.freezePresentedCandidates(request);
+    impl.drain();
+    if (current==impl.states.end()) {
+        if (impl.states.size()>=256) throw std::runtime_error("Too many active input sessions");
+    }
     auto& state = impl.states[session];
+    if (state.raw.empty() && state.selected.empty()) {
+        state.pageSize = std::clamp(impl.config.value("page_size",5),3,10);
+        state.layout = impl.config.value("candidate_layout","vertical");
+    }
     state.commitCursorBack = 0;
     if (!state.id) state.id = impl.nextId++;
-    if (request.value("version", 0) != 1 || session.empty() || session.size() > 256) {
-        auto answer = impl.response(session,seq,state,false,{}); answer["error"] = "Invalid engine protocol request"; return answer;
-    }
     if (state.hasSeq && seq <= state.lastSeq) {
         auto answer = impl.response(session,seq,state,false,{}); answer["error"] = "Out-of-order or repeated request"; return answer;
     }
@@ -673,15 +919,24 @@ json Engine::handle(const json& request) {
     impl.synchronizeHistory(state,request);
     std::string commit;
     bool eaten = false;
-    const auto op = request.value("op", "");
+    const bool refresh = state.refresh && (op=="poll" || op=="key");
+    if (refresh) {
+        impl.update(session,state);
+        // Never apply a stale candidate click or number key to a rebuilt list.
+        if (op=="key" && request.contains("candidate_generation"))
+            return impl.response(session,seq,state,true,{});
+    }
+    if (op=="key" && request.contains("candidate_generation") &&
+            request.at("candidate_generation").get<uint64_t>()!=state.candidateGeneration)
+        return impl.response(session,seq,state,false,{});
     if (op == "key") eaten = impl.key(session,state,request,commit);
     else if (op == "reset" || op == "close") {
         impl.clear(state); state.history.clear(); state.pendingPrefixes.clear();
     } else if (op == "poll") {
-        if (beforeHistory != state.history && !state.raw.empty() && !state.frozen) impl.update(session,state);
+        if (!refresh && beforeHistory != state.history && !state.raw.empty() && !state.frozen) impl.update(session,state);
     } else state.error = "Unsupported engine operation";
     auto answer = impl.response(session,seq,state,eaten,commit);
-    if (op == "close") impl.states.erase(session);
+    if (op == "close" || op == "reset") impl.states.erase(session);
     return answer;
 }
 }

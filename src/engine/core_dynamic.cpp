@@ -104,7 +104,9 @@ Result Core::infer(const Request &request) {
     Result result;
     if (request.cancelled->load()) return result;
     if (!impl_->handles || !(request.settings == impl_->settings)) {
-        // Build the replacement before releasing the previous working engine.
+        // Model changes are worker barriers. Drop the old session, caches and
+        // mapping before loading a potentially large replacement.
+        impl_->handles.reset();
         auto next = std::make_unique<Handles>(request.settings.library);
         auto& api = next->api;
         check(api, api.phono_engine_create(request.settings.model.c_str(),
