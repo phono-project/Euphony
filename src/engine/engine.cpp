@@ -281,7 +281,10 @@ struct Engine::Impl : Resources {
     }
     void candidateIdentity(State& state,const CandidateSnapshot& previous) {
         auto input=state.selectedText();input+='\0';input+=state.raw;
-        if(input!=state.candidateInput || previous.candidates!=state.candidates) {
+        // Even an empty inference response changes whether a displayed
+        // selection may be learned. Keep the pre-response token distinct.
+        if(input!=state.candidateInput || previous.candidates!=state.candidates ||
+            previous.awaitingModel!=state.awaitingModel) {
             if(input==state.candidateInput && !previous.candidates.empty())
                 state.previousCandidates=previous;
             else state.previousCandidates.reset();
@@ -625,7 +628,10 @@ struct Engine::Impl : Resources {
         }
         mergeCandidates(state);
         state.candidateSource = unigramOnly ? "unigram" : "dictionary";
+        queueModel(session,state,unigramOnly,converted);
         candidateIdentity(state,previous);
+    }
+    void queueModel(const std::string& session, State& state, bool unigramOnly, ShuangpinConversion& converted) {
         if (!dictionaryError.empty()) state.error = dictionaryError;
         const auto maxChars = config.value("engine", json::object()).value("tokenizer", json::object()).value("max_pinyin_chars", 128);
         if (unigramOnly || !config.value("model_enabled", true) || state.raw.empty() ||

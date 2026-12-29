@@ -887,12 +887,20 @@ int main(int argc,char** argv) {
                 check(lexiconStatus(engine)["words"]==0,
                     "a sentence with an early selected segment is not learned after later inference completes");
             }
+            const auto shown=client.type("hao");
+            auto finished=waitForModel(client,shown);
+            check(shown["pending"]==true && shown["candidates"]==finished["candidates"],
+                "empty inference keeps the displayed rows");
+            auto early=client.request("key","Space",{{"candidate_generation",shown["candidate_generation"]}});
+            check(early["commit"]=="好" && lexiconStatus(engine)["words"]==0,
+                "a pending list remains ineligible for learning after an empty model result");
             answer=client.type("hao");
             for (int i=0;i<1000 && answer["pending"].get<bool>();++i) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 answer=client.request("poll");
             }
-            check(answer["pending"]==false && client.request("key","Space")["commit"]=="好","a completed dictionary list still commits normally");
+            check(answer["pending"]==false && client.request("key","Space",{{"candidate_generation",answer["candidate_generation"]}})["commit"]=="好",
+                "a completed dictionary list still commits normally");
             check(lexiconStatus(engine)["words"]==1,"dictionary selections after inference finishes still learn");
         }
         {
