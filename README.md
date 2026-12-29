@@ -54,23 +54,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\manage.ps1 Settings
 
 ## 模型配置 / Model setup
 
-下载一个完整的 v2.2 模型包：[W4A8](https://huggingface.co/afirelily/phonop2c_v2_2_base_w4a8_model) 或 [W8A8](https://huggingface.co/afirelily/phonop2c_v2_2_base_w8a8_model)。安装 Hugging Face CLI 后可使用下列命令，模型保存到用户选定的固定目录。
+从 [ModelScope](https://modelscope.cn/models/afirelily/Phono-P2C) 或 [Hugging Face](https://huggingface.co/afirelily/Phono-P2C) 下载以下两个包，使用支持 ZIP/Zstandard 的工具分别解压到独立目录。旧版 v2.2 模型仍需使用旧版 Euphony。
 
-Download a complete v2.2 model package: [W4A8](https://huggingface.co/afirelily/phonop2c_v2_2_base_w4a8_model) or [W8A8](https://huggingface.co/afirelily/phonop2c_v2_2_base_w8a8_model). With the Hugging Face CLI installed, use either command below and keep the model in a permanent directory of your choice.
+Download the two archives from either mirror and extract them to separate directories using a ZIP/Zstandard-capable tool. Keep the previous Euphony release for v2.2 models.
 
-```powershell
-hf download afirelily/phonop2c_v2_2_base_w4a8_model --local-dir .\phonop2c_v2_2_base_w4a8_model
-# 或选择 W8A8 / Or choose W8A8
-hf download afirelily/phonop2c_v2_2_base_w8a8_model --local-dir .\phonop2c_v2_2_base_w8a8_model
-```
+- 模型 / Model — `models/phono-model-beta01-rvq96-3.zip`
+- 基础词典 / Base dictionary — `dictionaries/phono-dict-base-v3-3.zip`
 
-在设置中将「模型目录」指向下载目录的绝对路径。该目录应直接包含 `config.json`、`bins/` 和 `vocabs/`。启用模型并保存；首次使用会加载模型。模型没有配置、被禁用或加载失败时，仍可使用词典候选，设置中的状态信息会显示资源情况。
+在设置中选择「模型目录」，将基础词典添加到「模型召回词典」，启用模型并保存。两个目录的根部都应有 `manifest.json`。可按行添加、调整或移除兼容词典，留空关闭静态召回。束宽默认为 3，可调范围为 1–256。加载失败时仍可使用传统候选。原地更新文件后可点击「重新加载已保存的模型与词典」。模型和召回词典独立于安装包，升级保留用户设置和学习记录。
 
-In settings, point “Model directory” to the absolute path of the downloaded directory. It must directly contain `config.json`, `bins/`, and `vocabs/`. Enable the model and save; first use loads it. Dictionary candidates remain available when the model is unconfigured, disabled, or fails to load. Resource status is shown in settings.
-
-模型目录保存在用户配置中，更新输入法不会替换模型。移动模型目录后，请重新选择路径。
-
-The model directory is stored in user settings, and input-method updates do not replace models. Select the new path after moving a model.
+Choose the model folder under “模型目录”, add the base dictionary under “模型召回词典”, enable the model and save. Each folder must directly contain `manifest.json`. List compatible dictionaries in order, one per line, or clear the list to disable static retrieval. Beam size defaults to 3 and accepts 1–256. Traditional candidates remain available on load failure. Use “重新加载已保存的模型与词典” after replacing files in place. Packages are installed separately. Upgrades preserve preferences and learning records.
 
 ## 使用 / Usage
 

@@ -24,10 +24,10 @@
     .mark > g { fill:var(--surface); }
     * { box-sizing:border-box; }
     body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.65 "Segoe UI", "Microsoft YaHei UI", sans-serif; }
-    button, input, select { font:inherit; }
+    button, input, textarea, select { font:inherit; }
     button { cursor:pointer; }
     button:disabled { cursor:default; opacity:.5; }
-    input, select { color:var(--ink); background:var(--surface); border:1px solid var(--control-line); border-radius:9px; padding:9px 11px; min-width:0; }
+    input, textarea, select { color:var(--ink); background:var(--surface); border:1px solid var(--control-line); border-radius:9px; padding:9px 11px; min-width:0; }
     input:focus, select:focus { outline:2px solid var(--focus); outline-offset:2px; }
     input:disabled, select:disabled { background:var(--disabled-bg); color:var(--disabled-ink); }
     input[type=number] { width:106px; font-variant-numeric:tabular-nums; }
@@ -85,6 +85,7 @@
     .path-field:last-child { margin-bottom:0; }
     .path-field > label { display:block; font-weight:600; margin-bottom:7px; }
     .path-input { display:flex; gap:8px; margin-bottom:5px; }
+    .path-input textarea { flex:1; resize:vertical; font-size:12px; white-space:pre; overflow:auto; }
     .path-input input { font-size:12px; }
     .divider { border-top:1px solid var(--row-line); margin:21px 0; }
     .notice { padding:11px 13px; background:var(--notice-bg); border-radius:9px; color:var(--notice-ink); font-size:12px; margin-top:17px; }
@@ -230,8 +231,18 @@
             <div class="divider"></div>
             <div class="path-field">
               <label for="model-directory">模型目录</label>
-              <div class="path-input"><input id="model-directory" data-key="model_directory" type="text" placeholder="选择 phonop2c_v2_2_base_w8a8_model 目录" spellcheck="false" autocomplete="off"><button type="button" class="button small" data-pick="model_directory">选择目录</button></div>
-              <p class="hint">选择包含模型配置、权重和词表的完整模型包目录。</p>
+              <div class="path-input"><input id="model-directory" data-key="model_directory" type="text" placeholder="选择解压后的模型目录" spellcheck="false" autocomplete="off"><button type="button" class="button small" data-pick="model_directory">选择目录</button></div>
+              <p class="hint">选择含 manifest.json 的 phono-core 0.2 模型目录。旧版模型需要重新下载。</p>
+              <button type="button" class="button small" id="reload-model">重新加载已保存的模型与词典</button>
+            </div>
+            <div class="path-field">
+              <label for="model-dictionaries">模型召回词典</label>
+              <div class="path-input"><textarea id="model-dictionaries" data-key="engine.dictionaries" rows="3" spellcheck="false" placeholder="每行一个解压后的词典目录"></textarea><button type="button" class="button small" data-pick="engine.dictionaries">添加目录</button></div>
+              <p class="hint">按行加载含 manifest.json 的词典目录。编辑行可调整顺序或移除词典。留空关闭静态召回，保留模型和传统候选。</p>
+            </div>
+            <div class="row">
+              <div class="row-label"><label for="beam-size">模型束宽</label><p>默认生成最多 3 个模型候选。增大束宽会增加耗时与内存占用。</p></div>
+              <input id="beam-size" data-key="context.beam_size" type="number" min="1" max="256" step="1" required>
             </div>
             <details id="default-dictionaries"><summary>默认词典配置</summary>
             <div class="path-field">
@@ -302,7 +313,7 @@
             </div>
             <details>
               <summary>上下文窗口与缓存参数</summary>
-              <p class="hint" style="margin-bottom:15px">长度填 0、回收间隔填 −1，使用模型自动值。显式值仍需满足模型限制。</p>
+              <p class="hint" style="margin-bottom:15px">长度填 0、回收间隔填 −1，使用核心默认值。RVQ96 默认在历史超过 56 个 token 时保留最近 48 个。显式值仍需满足模型限制。</p>
               <div class="grid">
                 <div><label for="max-context-length">上下文长度上限</label><input id="max-context-length" data-key="context.max_context_length" data-auto="0" type="number" min="0" max="8192" step="1" value="0" required></div>
                 <div><label for="max-history-length">历史 token 上限</label><input id="max-history-length" data-key="context.max_history_length" data-auto="0" type="number" min="0" max="8192" step="1" value="0" required></div>
@@ -338,9 +349,9 @@
       model_in_split_mode:true, prefer_unigram_single_syllable:true, user_words_exact_only:true, user_words_enabled:true, user_words_first:true, english_words_first:true, english_min_letters:6, english_max_distance:1, english_dictionary_path:'', english_candidate_color:'#FFF2C6', dark_english_candidate_color:'#514627',
       history_characters:256, learning:true, invalid_input:'pass', context_slots:4,
       full_width:false, full_width_digits:false, full_width_symbols:false, chinese_punctuation:true,
-      engine:{schema_version:'1.0', tokenizer:{use_segmenter:true, segment_mode:'safe', repair:false,
+      engine:{schema_version:'1.0', dictionaries:[], tokenizer:{use_segmenter:true, segment_mode:'safe', repair:false,
         max_pinyin_chars:128, normalization:{lowercase_ascii:true, normalize_v_to_u:true, separators:"'"}}},
-      context:{schema_version:'1.0', min_accept_context:8, trial_ratio:0.25, decay_alpha:0.5, decay_lambda:0.02}
+      context:{schema_version:'1.0', beam_size:3, min_accept_context:8, trial_ratio:0.25, decay_alpha:0.5, decay_lambda:0.02}
     };
     const clone = value => JSON.parse(JSON.stringify(value));
     const read = (object, key) => key.split('.').reduce((value, part) => value == null ? undefined : value[part], object);
@@ -383,6 +394,7 @@
     }
     function setBusy(value) {
       busy = value;
+      $('reload-model').disabled = busy || dirty || !saved?.model_enabled || !saved?.model_directory;
       $('fields').disabled = busy || !saved;
       $('refresh').disabled = busy;
       $('save').disabled = busy || !saved || !dirty;
@@ -412,6 +424,7 @@
         let value = read(config, control.dataset.key);
         if (value === undefined) value = control.dataset.auto !== undefined ? Number(control.dataset.auto) : read(defaults, control.dataset.key);
         if (control.type === 'checkbox') control.checked = value === true;
+        else if (Array.isArray(value)) control.value = value.join('\n');
         else control.value = value === undefined ? '' : String(value);
       });
       updateTheme();
@@ -425,6 +438,7 @@
       const config = clone(saved || defaults);
       controls.forEach(control => {
         let value = control.type === 'checkbox' ? control.checked : control.type === 'number' ? Number(control.value) : control.value;
+        if (control.dataset.key === 'engine.dictionaries') value = value.split('\n').map(line => line.trim()).filter(Boolean);
         if (control.dataset.auto !== undefined && value === Number(control.dataset.auto)) value = undefined;
         write(config, control.dataset.key, value);
       });
@@ -476,6 +490,7 @@
       updateTheme();
       dirty = JSON.stringify(collect()) !== JSON.stringify(saved);
       setState(dirty ? '有尚未保存的更改' : '所有更改已保存', dirty ? 'dirty' : '');
+      $('reload-model').disabled = dirty || !saved.model_enabled || !saved.model_directory;
       $('save').disabled = !dirty;
       $('revert').disabled = !dirty;
       updateScheme();
@@ -492,7 +507,18 @@
         native.postMessage({id, op, ...extra});
       });
     }
+    let statusTimer;
     function showStatus(config, status = {}) {
+      clearTimeout(statusTimer);
+      if (config.model_enabled && config.model_directory && !status.model_ready && !status.model_error) {
+        statusTimer = setTimeout(async () => {
+          if (saved !== config || busy) return;
+          try {
+            const response = await request('get_config');
+            if (response.ok && saved === config && !busy) showStatus(config, response.status);
+          } catch (error) { showError('无法读取模型状态', error.message); }
+        }, 750);
+      }
       const modelReady = status.model_ready === true;
       const dictionaryReady = status.dictionary_ready === true;
       const languageModelReady = status.language_model_ready === true;
@@ -501,7 +527,7 @@
       const languageModelError = status.language_model_error || '';
       const configError = status.config_error || '';
       $('model-dot').className = 'dot ' + (!config.model_enabled ? '' : modelReady ? 'ready' : modelError ? 'error' : 'warning');
-      $('model-status').textContent = !config.model_enabled ? '已关闭 · 使用词库候选' : modelReady ? '模型已就绪' : modelError ? '模型加载失败' : '模型尚未加载';
+      $('model-status').textContent = !config.model_enabled ? '已关闭 · 使用词库候选' : modelReady ? `模型已就绪 · ${config.engine.dictionaries.length} 个召回词典` : modelError ? '模型加载失败' : '模型尚未加载';
       $('model-detail').textContent = modelError || (config.model_directory ? config.model_directory.split(/[\\/]/).filter(Boolean).pop() : '尚未选择模型目录');
       $('dictionary-dot').className = 'dot ' + (dictionaryReady ? 'ready' : dictionaryError ? 'error' : 'warning');
       $('dictionary-status').textContent = dictionaryReady ? (status.traditional_backend === 'libime' ? '词库已就绪 · libime' : '词库已就绪 · 兼容模式') : dictionaryError ? '词库加载失败' : '词库尚未就绪';
@@ -564,13 +590,31 @@
       const control = controls.find(item => item.dataset.key === field);
       button.disabled = true;
       try {
-        const result = await request('pick_path', {field, current:control.value});
+        const multiple = field === 'engine.dictionaries';
+        const paths = multiple ? collect().engine.dictionaries : [];
+        const result = await request('pick_path', {field, current:multiple ? paths.at(-1) || '' : control.value});
         if (!result.ok) throw new Error(result.error || '无法选择路径。');
-        if (!result.cancelled && result.path) { control.value = result.path; changed(); }
+        if (!result.cancelled && result.path) {
+          control.value = multiple ? [...new Set([...paths, result.path])].join('\n') : result.path;
+          changed();
+        }
       } catch (error) { showError('无法选择路径', error.message); }
       finally { button.disabled = false; }
     }));
     $('settings').addEventListener('submit', event => { event.preventDefault(); save(); });
+    $('reload-model').addEventListener('click', async () => {
+      if (dirty || busy || !saved) return;
+      setBusy(true);
+      clearError();
+      try {
+        const result = await request('set_config', {config:{}, reload_model:true});
+        if (!result.ok) throw new Error(result.error || '无法加载模型。');
+        saved = clone(result.config);
+        loadForm(saved);
+        showStatus(saved, result.status);
+      } catch (error) { showError('无法加载模型', error.message); }
+      finally { setBusy(false); }
+    });
     $('save').addEventListener('click', save);
     $('refresh').addEventListener('click', reload);
     $('revert').addEventListener('click', () => { if (saved && !busy) { clearError(); loadForm(saved); } });

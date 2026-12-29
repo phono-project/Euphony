@@ -478,7 +478,10 @@ private:
                 if (!euphony::ensure_broker()) throw std::runtime_error("无法启动 Euphony 输入服务，请检查程序安装目录。");
                 euphony::IpcClient client(15000);
                 json message = {{"version", 1}, {"op", request["op"]}};
-                if (request["op"] == "set_config") message["config"] = request["config"];
+                if (request["op"] == "set_config") {
+                    message["config"] = request["config"];
+                    message["reload_model"] = request.value("reload_model", false);
+                }
                 result = client.call(message);
                 if (request["op"] == "get_config") result["defaults"] = euphony::default_config();
             } catch (const std::exception& error) {
@@ -529,7 +532,7 @@ private:
             const fields = document.getElementById('fields');
             if (!fields || fields.disabled) return {ready:false};
             const ids = ['input-mode','shuangpin-scheme','page-size','candidate-layout','model-candidate-color','user-candidate-color','invalid-input','learning',
-                'model-enabled','prefer-unigram-single-syllable','user-words-exact-only','user-words-enabled','user-words-first','model-directory','dictionary-path','language-model-path','english-dictionary-path','english-min-letters','english-max-distance','english-words-first','english-candidate-color','dark-english-candidate-color','use-surrounding',
+                'model-enabled','prefer-unigram-single-syllable','user-words-exact-only','user-words-enabled','user-words-first','model-directory','model-dictionaries','beam-size','reload-model','dictionary-path','language-model-path','english-dictionary-path','english-min-letters','english-max-distance','english-words-first','english-candidate-color','dark-english-candidate-color','use-surrounding',
                 'history-characters','context-slots','chinese-punctuation','full-width','full-width-digits','full-width-symbols','lowercase-ascii','normalize-v','separators',
                 'max-pinyin-chars','max-context-length','max-history-length','max-pinyin-length',
                 'slack-interval','min-accept-context','trial-ratio','decay-alpha','decay-lambda'];
@@ -825,7 +828,7 @@ private:
 
     void pick_path(const json& request) {
         const std::string field = request.value("field", "");
-        const bool folder = field == "model_directory";
+        const bool folder = field == "model_directory" || field == "engine.dictionaries";
         if (!folder && field != "dictionary_path" && field != "language_model_path" && field != "english_dictionary_path") return;
         json result;
         ComPtr<IFileOpenDialog> dialog;
@@ -835,7 +838,7 @@ private:
             dialog->GetOptions(&options);
             dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR |
                 (folder ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST));
-            dialog->SetTitle(folder ? L"选择 Phono 模型目录" :
+            dialog->SetTitle(field == "engine.dictionaries" ? L"选择 Phono 召回词典目录" : folder ? L"选择 Phono 模型目录" :
                 field == "language_model_path" ? L"选择 libime KenLM 语言模型" : field == "english_dictionary_path" ? L"选择英文词典" : L"选择 libime 来源词库");
             const COMDLG_FILTERSPEC dictionary_filters[] = {{L"libime 来源词库 (*.tsv;*.txt)", L"*.tsv;*.txt"}, {L"所有文件", L"*.*"}};
             const COMDLG_FILTERSPEC language_model_filters[] = {{L"KenLM 模型 (*.lm;*.arpa)", L"*.lm;*.arpa"}, {L"所有文件", L"*.*"}};
