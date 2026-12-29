@@ -63,7 +63,5 @@ the pivot. Lookup excludes impossible lengths, then applies triangle-inequality
 bounds to buckets and members. Remaining words use banded Levenshtein evaluation
 with an early row cutoff. Pivot distances used for pruning are always exact.
 The default dictionary settings are collapsed in the settings window.
-User and English providers append to lists before or after model candidates,
-with user words appended first on each side. Both default to before the model.
-Duplicate provenance follows the hidden `candidate_source_priority` setting
-(default `["model", "user", "english"]`), independently of list placement.
+The broker merges equivalent commits using the phono-core ranking policy.
+See [ranking and colors](../README.md#候选排序与配色--ranking-and-colors) for weights and tie-breaking.

@@ -413,7 +413,7 @@ void integration(ITfTextInputProcessorEx* service,ITfKeyEventSink* keys,ITfCandi
                         SendMessageW(popup,WM_LBUTTONUP,0,MAKELPARAM(x,y));
                         pump_until([&] { return store->text==expected_click && !IsWindowVisible(popup); },5000,"Candidate click selected the wrong item for its layout");
                         store->clear();
-                        broker.call({{"version",1},{"op","set_config"},{"config",{{"english_words_first",true},{"english_min_letters",4}}}});
+                        broker.call({{"version",1},{"op","set_config"},{"config",{{"english_weight",120},{"english_min_letters",4}}}});
                         for (const auto key:std::wstring_view(L"HELLO")) check(keys->OnKeyDown(context.Get(),key,0,&eaten),"English candidate input failed");
                         pump_until([&] { return store->text==L"hello"; },5000,"English candidate preedit unavailable");
                         store->publish_layout(0);

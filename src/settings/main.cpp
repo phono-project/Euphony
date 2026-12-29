@@ -532,7 +532,7 @@ private:
             const fields = document.getElementById('fields');
             if (!fields || fields.disabled) return {ready:false};
             const ids = ['input-mode','shuangpin-scheme','page-size','candidate-layout','model-candidate-color','user-candidate-color','invalid-input','learning',
-                'model-enabled','prefer-unigram-single-syllable','user-words-exact-only','user-words-enabled','user-words-first','user-word-mode','pause-user-encoding','lexicon-status','model-directory','model-dictionaries','beam-size','reload-model','dictionary-path','language-model-path','english-dictionary-path','english-min-letters','english-max-distance','english-words-first','english-candidate-color','dark-english-candidate-color','use-surrounding',
+                'model-enabled','prefer-unigram-single-syllable','user-words-exact-only','user-words-enabled','user-weight','model-weight','native-weight','model-user-candidate-color','dark-model-user-candidate-color','user-word-mode','pause-user-encoding','lexicon-status','model-directory','model-dictionaries','beam-size','reload-model','dictionary-path','language-model-path','english-dictionary-path','english-min-letters','english-max-distance','english-weight','english-candidate-color','dark-english-candidate-color','use-surrounding',
                 'history-characters','context-slots','chinese-punctuation','full-width','full-width-digits','full-width-symbols','lowercase-ascii','normalize-v','separators',
                 'max-pinyin-chars','max-context-length','max-history-length','max-pinyin-length',
                 'slack-interval','min-accept-context','trial-ratio','decay-alpha','decay-lambda'];
@@ -596,7 +596,7 @@ private:
             exactOnly.dispatchEvent(new Event('change', {bubbles:true}));
             let userWordsDirtyState = !document.getElementById('save').disabled;
             document.getElementById('revert').click();
-            for (const id of ['user-words-enabled','user-words-first']) {
+            for (const id of ['user-words-enabled','pause-user-encoding']) {
                 const toggle = document.getElementById(id);
                 toggle.checked = !toggle.checked;
                 toggle.dispatchEvent(new Event('change', {bubbles:true}));
@@ -650,7 +650,11 @@ private:
                 english_dictionary_path:document.getElementById('english-dictionary-path').value,
                 english_max_distance:Number(document.getElementById('english-max-distance').value),
                 english_min_letters:Number(document.getElementById('english-min-letters').value),
-                english_words_first:document.getElementById('english-words-first').checked,
+                english_weight:Number(document.getElementById('english-weight').value),
+                model_weight:Number(document.getElementById('model-weight').value),
+                native_weight:Number(document.getElementById('native-weight').value),
+                model_user_candidate_color:document.getElementById('model-user-candidate-color').value.toUpperCase(),
+                dark_model_user_candidate_color:document.getElementById('dark-model-user-candidate-color').value.toUpperCase(),
                 english_candidate_color:document.getElementById('english-candidate-color').value.toUpperCase(),
                 dark_english_candidate_color:document.getElementById('dark-english-candidate-color').value.toUpperCase(),
                 dictionary_path:document.getElementById('dictionary-path').value,
@@ -658,7 +662,7 @@ private:
                 prefer_unigram_single_syllable:unigram.checked,
                 user_words_exact_only:exactOnly.checked,user_words_dirty_state:userWordsDirtyState,
                 user_words_enabled:document.getElementById('user-words-enabled').checked,
-                user_words_first:document.getElementById('user-words-first').checked,
+                user_weight:Number(document.getElementById('user-weight').value),
                 page_size:Number(pageSize.value),input_mode:mode.value,
                 shuangpin_scheme:document.getElementById('shuangpin-scheme').value,
                 model_enabled:document.getElementById('model-enabled').checked,
@@ -699,7 +703,7 @@ private:
                             test_dom_.value("language_model_picker", false) && test_dom_.value("dictionaries_collapsed", false) && test_dom_.value("core_picker_removed", false) &&
                             test_dom_.value("scheme_toggle", false) && test_dom_.value("validation", false) &&
                             test_dom_.value("reverted", false) && test_dom_.value("footer_visible", false);
-                        for (const char* key : {"english_dictionary_path", "english_min_letters", "english_max_distance", "english_words_first", "english_candidate_color", "dark_english_candidate_color", "model_directory", "dictionary_path", "language_model_path", "prefer_unigram_single_syllable", "user_words_exact_only", "user_words_enabled", "user_words_first", "page_size", "candidate_layout", "model_candidate_color", "user_candidate_color", "input_mode", "shuangpin_scheme", "model_enabled", "full_width", "full_width_digits", "full_width_symbols", "chinese_punctuation"})
+                        for (const char* key : {"english_dictionary_path", "english_min_letters", "english_max_distance", "english_weight", "native_weight", "model_weight", "model_user_candidate_color", "dark_model_user_candidate_color", "english_candidate_color", "dark_english_candidate_color", "model_directory", "dictionary_path", "language_model_path", "prefer_unigram_single_syllable", "user_words_exact_only", "user_words_enabled", "user_weight", "page_size", "candidate_layout", "model_candidate_color", "user_candidate_color", "input_mode", "shuangpin_scheme", "model_enabled", "full_width", "full_width_digits", "full_width_symbols", "chinese_punctuation"})
                             valid = valid && test_dom_.at(key) == test_config_.at(key);
                         if (!valid) {
                             finish_self_test({{"ok", false}, {"error", "Settings DOM or configuration binding check failed"}, {"dom", test_dom_}});

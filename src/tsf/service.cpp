@@ -2,6 +2,7 @@
 #include "key_policy.h"
 #include "display_attribute.h"
 #include "common/ipc.h"
+#include "common/candidate_colors.h"
 #include "common/win_util.h"
 #include "common/resource.h"
 #include <msctf.h>
@@ -207,9 +208,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     nlohmann::json appearance_;
     COLORREF background_color_=RGB(250,251,255), selected_color_=RGB(226,234,255), text_color_=RGB(30,34,56);
     bool show_preedit_ = false;
-    COLORREF model_color_ = RGB(223,242,229);
-    COLORREF user_color_ = RGB(251,228,236);
-    COLORREF english_color_ = RGB(255,242,198);
+    COLORREF palette_[std::size(candidateColors)]{};
     HFONT font_{};
     std::shared_ptr<Work> worker_;
     std::string session_;
@@ -530,16 +529,6 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         selection_=std::min(static_cast<UINT>(std::max(0,value.value("selection",0))),candidates_.empty()?0u:static_cast<UINT>(candidates_.size()-1));
         page_size_=static_cast<UINT>(std::clamp(value.value("page_size",5),1,10));
         horizontal_=value.value("candidate_layout","vertical")=="horizontal";
-        const auto userColor=value.value("user_candidate_color",std::string{"#FBE4EC"});
-        if (userColor.size()==7 && userColor.front()=='#' && userColor.find_first_not_of("0123456789abcdefABCDEF",1)==std::string::npos) {
-            const auto rgb=std::stoul(userColor.substr(1),nullptr,16);
-            user_color_=RGB((rgb>>16)&255,(rgb>>8)&255,rgb&255);
-        }
-        const auto color=value.value("model_candidate_color",std::string{"#DFF2E5"});
-        if (color.size()==7 && color.front()=='#' && color.find_first_not_of("0123456789abcdefABCDEF",1)==std::string::npos) {
-            const auto rgb=std::stoul(color.substr(1),nullptr,16);
-            model_color_=RGB((rgb>>16)&255,(rgb>>8)&255,rgb&255);
-        }
         page_=static_cast<UINT>(std::max(0,value.value("page",0)));
         pending_=value.value("pending",false);
         update_ui(); return S_OK;
@@ -652,11 +641,12 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
             const auto rgb=std::stoul(value.substr(1),nullptr,16);
             return RGB((rgb>>16)&255,(rgb>>8)&255,rgb&255);
         };
-        background_color_=color("background_color",dark?"#282828":"#FAFBFF");
+        for (size_t i=0;i<std::size(candidateColors);++i) {
+            auto tint=candidateColors[i];
+            palette_[i]=color(tint.key,dark?tint.dark:tint.light);
+        }
+        background_color_=palette_[0];
         selected_color_=RGB(255-GetRValue(background_color_),255-GetGValue(background_color_),255-GetBValue(background_color_));
-        model_color_=color("model_candidate_color",dark?"#204532":"#DFF2E5");
-        user_color_=color("user_candidate_color",dark?"#442D50":"#FBE4EC");
-        english_color_=color("english_candidate_color",dark?"#514627":"#FFF2C6");
         text_color_=dark?RGB(240,240,240):RGB(30,34,56);
     }
     void paint() {
@@ -676,8 +666,9 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
             const auto cell=candidate_cells_[i-begin]; const auto saved=SaveDC(dc);
             IntersectClipRect(dc,cell.left,cell.top,cell.right,cell.bottom);
             auto y=static_cast<int>(cell.top);
-            if (candidates_[i].user || candidates_[i].model || candidates_[i].english) {
-                auto brush=CreateSolidBrush(candidates_[i].model?model_color_:candidates_[i].user?user_color_:english_color_); FillRect(dc,&cell,brush); DeleteObject(brush);
+            const auto tint=candidateTint(candidates_[i].model,candidates_[i].user,candidates_[i].english);
+            if (tint) {
+                auto brush=CreateSolidBrush(palette_[tint]); FillRect(dc,&cell,brush); DeleteObject(brush);
             }
             if (i==selection_) {
                 auto brush=CreateSolidBrush(selected_color_); FrameRect(dc,&cell,brush);

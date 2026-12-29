@@ -183,6 +183,20 @@
               <div class="row-label"><label for="user-candidate-color">亮色记忆词组颜色</label><p>默认使用淡粉红色背景。高亮该候选后按 Delete 可忘记它。</p></div>
               <input id="user-candidate-color" data-key="user_candidate_color" type="color" value="#fbe4ec" aria-label="记忆词组颜色">
             </div>
+            <details>
+              <summary>多来源候选配色</summary>
+              <p class="hint">按命中的来源组合选色。传统词典不改变颜色，默认桃红色表示模型与用户词同时命中。</p>
+              <div class="grid">
+                <div><label for="model-user-candidate-color">亮色 · 模型 + 用户词</label><input id="model-user-candidate-color" type="color" data-key="model_user_candidate_color" value="#FFA6CB"></div>
+                <div><label for="dark-model-user-candidate-color">暗色 · 模型 + 用户词</label><input id="dark-model-user-candidate-color" type="color" data-key="dark_model_user_candidate_color" value="#77294F"></div>
+                <div><label for="model-english-candidate-color">亮色 · 模型 + 英文</label><input id="model-english-candidate-color" type="color" data-key="model_english_candidate_color" value="#D0EBFA"></div>
+                <div><label for="dark-model-english-candidate-color">暗色 · 模型 + 英文</label><input id="dark-model-english-candidate-color" type="color" data-key="dark_model_english_candidate_color" value="#21465D"></div>
+                <div><label for="user-english-candidate-color">亮色 · 用户词 + 英文</label><input id="user-english-candidate-color" type="color" data-key="user_english_candidate_color" value="#FFDDC1"></div>
+                <div><label for="dark-user-english-candidate-color">暗色 · 用户词 + 英文</label><input id="dark-user-english-candidate-color" type="color" data-key="dark_user_english_candidate_color" value="#603D2A"></div>
+                <div><label for="model-user-english-candidate-color">亮色 · 模型 + 用户词 + 英文</label><input id="model-user-english-candidate-color" type="color" data-key="model_user_english_candidate_color" value="#E5D6FF"></div>
+                <div><label for="dark-model-user-english-candidate-color">暗色 · 模型 + 用户词 + 英文</label><input id="dark-model-user-english-candidate-color" type="color" data-key="dark_model_user_english_candidate_color" value="#493568"></div>
+              </div>
+            </details>
             <div class="row">
               <div class="row-label"><label for="invalid-input">无法识别的输入</label><p>保留时按原样提交；删除时在候选中划去无效片段。</p></div>
               <select id="invalid-input" data-key="invalid_input"><option value="pass">原样保留</option><option value="delete">删除无效片段</option></select>
@@ -228,12 +242,18 @@
               <div class="row-label"><label for="pause-user-encoding">暂停后台编码</label><p>保留已完成的编码，恢复后继续。重建期间仍可使用规则召回。</p><p role="status" id="lexicon-status"></p></div>
               <label class="toggle"><input id="pause-user-encoding" data-key="pause_user_encoding" type="checkbox" aria-label="暂停后台编码"><span></span></label>
             </div>
+            <details>
+              <summary>候选排序权重</summary>
+              <p class="hint">同一候选的来源权重相加，分数高的排在前面。分数相同时依次参考用户词频、模型顺序、英文顺序和传统词典顺序。权重为 0 仍显示候选。</p>
+              <div class="grid">
+                <div><label for="model-weight">模型</label><input id="model-weight" data-key="model_weight" type="number" min="0" max="10000" step="1" value="100" required></div>
+                <div><label for="user-weight">用户词</label><input id="user-weight" data-key="user_weight" type="number" min="0" max="10000" step="1" value="40" required></div>
+                <div><label for="english-weight">英文</label><input id="english-weight" data-key="english_weight" type="number" min="0" max="10000" step="1" value="20" required></div>
+                <div><label for="native-weight">传统词典</label><input id="native-weight" data-key="native_weight" type="number" min="0" max="10000" step="1" value="0" required></div>
+              </div>
+            </details>
             <div class="row">
-              <div class="row-label"><label for="user-words-first">用户词优先</label><p>开启时用户词可排在模型结果之前；关闭后排在模型结果之后。</p></div>
-              <label class="toggle"><input id="user-words-first" data-key="user_words_first" type="checkbox" aria-label="用户词优先" checked><span></span></label>
-            </div>
-            <div class="row">
-              <div class="row-label"><label for="user-words-exact-only">仅精确匹配时优先用户词</label><p>开启后，只匹配输入前缀或仍需补全的用户词排在模型结果之后。多字输入中的单字记忆始终不前置。</p></div>
+              <div class="row-label"><label for="user-words-exact-only">仅精确匹配时优先用户词</label><p>限制前缀、简拼及未完成音节的用户词加分。只匹配部分输入的单字不加分。</p></div>
               <label class="toggle"><input id="user-words-exact-only" data-key="user_words_exact_only" type="checkbox" aria-label="仅精确匹配时优先用户词" checked><span></span></label>
             </div>
             <div class="divider"></div>
@@ -278,10 +298,6 @@
             <div class="row">
               <div class="row-label"><label for="english-max-distance">英文匹配最大编辑距离</label><p>最多允许的字母插入、删除或替换次数，默认 1；设为 0 时仅接受完全匹配。</p></div>
               <input id="english-max-distance" data-key="english_max_distance" type="number" min="0" max="128" value="1">
-            </div>
-            <div class="row">
-              <div class="row-label"><label for="english-words-first">英文词前置</label><p>开启时插入模型结果之前，关闭后插入模型结果之后。同一侧先显示用户词，再显示英文词。</p></div>
-              <label class="toggle"><input id="english-words-first" data-key="english_words_first" type="checkbox" checked><span></span></label>
             </div>
             <div class="row"><div class="row-label"><label for="english-candidate-color">亮色英文词颜色</label></div><input id="english-candidate-color" data-key="english_candidate_color" type="color" value="#FFF2C6"></div>
             <div class="row"><div class="row-label"><label for="dark-english-candidate-color">暗色英文词颜色</label></div><input id="dark-english-candidate-color" data-key="dark_english_candidate_color" type="color" value="#514627"></div>
@@ -354,7 +370,15 @@
     const defaults = {
       model_directory:'', dictionary_path:'', language_model_path:'data/zh_CN.lm', input_mode:'pinyin',
       theme:'system', background_color:'#FAFBFF', dark_background_color:'#282828', dark_model_candidate_color:'#204532', dark_user_candidate_color:'#442D50', show_preedit:false, shuangpin_scheme:'xiaohe', page_size:5, candidate_layout:'vertical', model_candidate_color:'#DFF2E5', user_candidate_color:'#FBE4EC', model_enabled:true, use_surrounding:true,
-      model_in_split_mode:true, prefer_unigram_single_syllable:true, user_words_exact_only:true, user_words_enabled:true, user_word_mode:"hybrid", pause_user_encoding:false, user_words_first:true, english_words_first:true, english_min_letters:6, english_max_distance:1, english_dictionary_path:'', english_candidate_color:'#FFF2C6', dark_english_candidate_color:'#514627',
+      model_in_split_mode:true, prefer_unigram_single_syllable:true, user_words_exact_only:true, user_words_enabled:true, user_word_mode:"hybrid", pause_user_encoding:false, model_weight:100, user_weight:40, english_weight:20, native_weight:0, english_min_letters:6, english_max_distance:1, english_dictionary_path:'', english_candidate_color:'#FFF2C6', dark_english_candidate_color:'#514627',
+      model_user_candidate_color:'#FFA6CB',
+      dark_model_user_candidate_color:'#77294F',
+      model_english_candidate_color:'#D0EBFA',
+      dark_model_english_candidate_color:'#21465D',
+      user_english_candidate_color:'#FFDDC1',
+      dark_user_english_candidate_color:'#603D2A',
+      model_user_english_candidate_color:'#E5D6FF',
+      dark_model_user_english_candidate_color:'#493568',
       history_characters:256, learning:true, invalid_input:'pass', context_slots:4,
       full_width:false, full_width_digits:false, full_width_symbols:false, chinese_punctuation:true,
       engine:{schema_version:'1.0', dictionaries:[], tokenizer:{use_segmenter:true, segment_mode:'safe', repair:false,

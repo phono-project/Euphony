@@ -49,6 +49,10 @@ By default, Phono uses the selected text as context to generate candidates for t
 
 With learning enabled, selecting a prefix manually and completing it with a model candidate saves the entire phrase as a user word. Selecting any part while inference is pending skips learning for the whole phrase and still commits it.
 
+合并测试覆盖四来源重合、同字不同消耗长度、重复模型结果、词频破平分和配置热更新。直接选择模型与用户词的重合项不增加词频。Delete 只移除对应读音的用户记录，旧列表的删除操作不会转发给应用。
+
+Merge tests cover four-way matches, different input lengths for identical text, duplicate beams, frequency tie-breaking and live weight changes. Direct model selections with a user match do not increase frequency. Delete removes only the matching user reading. Expired deletion requests do not reach the application.
+
 ## 验证范围 / Validation scope
 
 测试包括日常检查、安装器生命周期、发布验证和桌面交互，均复用本仓库脚本。日常与桌面验证使用隔离用户配置和管道；安装器检查在一次性 runner 上注册并卸载输入法。模型通过参数或环境变量传入。

@@ -15,7 +15,7 @@ int main() {
         if (config["user_word_mode"]!="hybrid" || config["pause_user_encoding"]!=false)
             throw std::runtime_error("Unexpected user lexicon defaults");
         if (config.contains("core_library")) throw std::runtime_error("Core library must not be configurable");
-        if (config["english_max_distance"]!=1 || config["english_min_letters"]!=6 || config["english_words_first"]!=true || config["english_candidate_color"]!="#FFF2C6") throw std::runtime_error("English defaults incorrect");
+        if (config["english_max_distance"]!=1 || config["english_min_letters"]!=6 || config["english_weight"]!=20 || config["native_weight"]!=0 || config["english_candidate_color"]!="#FFF2C6") throw std::runtime_error("English defaults incorrect");
         if (config["full_width_digits"]!=false || config["full_width_symbols"]!=false) throw std::runtime_error("Digits and functional symbols must default to half-width");
         if (config["theme"] != "system" || config["dark_background_color"] != "#282828") throw std::runtime_error("Theme defaults incorrect");
         if (config["show_preedit"] != false) throw std::runtime_error("Preedit must default to hidden");
@@ -23,12 +23,12 @@ int main() {
         if (config["page_size"] != 5 || config["candidate_layout"] != "vertical") throw std::runtime_error("Candidate display defaults are incorrect");
         if (config["prefer_unigram_single_syllable"] != true) throw std::runtime_error("Single-syllable unigram default is not enabled");
         if (config["user_words_exact_only"] != true) throw std::runtime_error("Exact-match user priority default is not enabled");
-        if (config["user_words_enabled"] != true || config["user_words_first"] != true) throw std::runtime_error("User-word defaults are not enabled");
-        for (const auto& patch : {nlohmann::json{{"full_width_digits", "true"}}, nlohmann::json{{"full_width_symbols", 1}}, nlohmann::json{{"theme", "unknown"}}, nlohmann::json{{"show_preedit", "true"}}, nlohmann::json{{"dark_background_color", "gray"}}, nlohmann::json{{"page_size", 0}}, nlohmann::json{{"english_min_letters", 0}}, nlohmann::json{{"english_max_distance", -1}}, nlohmann::json{{"english_max_distance", 129}}, nlohmann::json{{"english_max_distance", 1.5}}, nlohmann::json{{"english_words_first", "true"}}, nlohmann::json{{"english_dictionary_path", "relative.tsv"}}, nlohmann::json{{"candidate_source_priority", {"model","model","english"}}}, nlohmann::json{{"context_slots", 33}},
+        if (config["user_words_enabled"] != true || config["user_weight"] != 40 || config["model_weight"] != 100) throw std::runtime_error("User-word defaults are not enabled");
+        for (const auto& patch : {nlohmann::json{{"full_width_digits", "true"}}, nlohmann::json{{"full_width_symbols", 1}}, nlohmann::json{{"theme", "unknown"}}, nlohmann::json{{"show_preedit", "true"}}, nlohmann::json{{"dark_background_color", "gray"}}, nlohmann::json{{"page_size", 0}}, nlohmann::json{{"english_min_letters", 0}}, nlohmann::json{{"english_max_distance", -1}}, nlohmann::json{{"english_max_distance", 129}}, nlohmann::json{{"english_max_distance", 1.5}}, nlohmann::json{{"english_weight", 10001}}, nlohmann::json{{"english_dictionary_path", "relative.tsv"}}, nlohmann::json{{"native_weight",-1}}, nlohmann::json{{"context_slots", 33}},
              nlohmann::json{{"user_word_mode","unknown"}}, nlohmann::json{{"pause_user_encoding","yes"}},
              nlohmann::json{{"input_mode", "unknown"}}, nlohmann::json{{"candidate_layout", "diagonal"}}, nlohmann::json{{"model_candidate_color", "#GG0000"}}, nlohmann::json{{"user_candidate_color", "red"}}, nlohmann::json{{"model_directory", "relative/path"}},
              nlohmann::json{{"language_model_path", "relative.lm"}}, nlohmann::json{{"prefer_unigram_single_syllable", "true"}}, nlohmann::json{{"user_words_exact_only", "true"}},
-             nlohmann::json{{"user_words_enabled", "true"}}, nlohmann::json{{"user_words_first", "true"}}}) {
+             nlohmann::json{{"user_words_enabled", "true"}}, nlohmann::json{{"user_weight", 1.2}}, nlohmann::json{{"dark_model_user_candidate_color","invalid"}}}) {
             auto bad = config;
             bad.merge_patch(patch);
             bool rejected = false;
@@ -39,10 +39,10 @@ int main() {
         std::filesystem::create_directories(test_profile);
         SetEnvironmentVariableW(L"EUPHONY_USER_DIR", test_profile.c_str());
         { std::ofstream legacy(test_profile / L"config.json");
-          legacy << R"({"model_directory":"C:/old-model","context":{"min_accept_context":5},"page_size":7})"; }
+          legacy << R"({"model_directory":"C:/old-model","context":{"min_accept_context":5},"page_size":7,"user_words_first":true,"english_words_first":false,"candidate_source_priority":["model","user","english"]})"; }
         euphony::ConfigStore upgraded;
         if (!upgraded.load_error().empty() || upgraded.get()["model_directory"] != "C:/old-model" ||
-            upgraded.get()["page_size"] != 7 || upgraded.get()["context"]["min_accept_context"] != 5 ||
+            upgraded.get()["user_weight"]!=140 || upgraded.get()["english_weight"]!=20 || upgraded.get().contains("candidate_source_priority") || upgraded.get()["page_size"] != 7 || upgraded.get()["context"]["min_accept_context"] != 5 ||
             upgraded.get()["context"]["beam_size"] != 3 || upgraded.get()["engine"]["dictionaries"] != nlohmann::json::array())
             throw std::runtime_error("Legacy settings migration lost preferences");
         auto roots = nlohmann::json::array({"C:/词库/基础", "D:/custom dictionary"});
@@ -56,7 +56,7 @@ int main() {
         { std::ifstream original(test_profile / L"config.json"); std::string content; original >> content;
           if (content != "{broken") throw std::runtime_error("Recovery overwrote the damaged config"); }
         auto edited = recovered.prepare({{"english_max_distance", 0}, {"full_width_digits", true}, {"full_width_symbols", true}, {"dark_background_color", "#202020"}, {"theme", "dark"}, {"show_preedit", true}, {"page_size", 4}, {"candidate_layout", "horizontal"}, {"prefer_unigram_single_syllable", false},
-            {"user_words_exact_only", false}, {"user_words_enabled", false}, {"user_words_first", false}, {"context", {{"max_context_length", 128}}}});
+            {"user_words_exact_only", false}, {"user_words_enabled", false}, {"user_weight", 81}, {"model_user_candidate_color","#FFAABB"}, {"context", {{"max_context_length", 128}}}});
         edited["core_library"] = "C:/obsolete.dll";
         edited = recovered.prepare(edited);
         if (edited.contains("core_library")) throw std::runtime_error("Legacy core path was retained");
@@ -68,7 +68,7 @@ int main() {
         if (!restored.load_error().empty() || restored.get()["page_size"] != 4) throw std::runtime_error("Config save did not persist");
         if (restored.get()["prefer_unigram_single_syllable"] != false) throw std::runtime_error("Unigram preference did not persist");
         if (restored.get()["user_words_exact_only"] != false) throw std::runtime_error("User-word exact-match preference did not persist");
-        if (restored.get()["user_words_enabled"] != false || restored.get()["user_words_first"] != false) throw std::runtime_error("User-word enable and placement preferences did not persist");
+        if (restored.get()["user_words_enabled"] != false || restored.get()["user_weight"] != 81 || restored.get()["model_user_candidate_color"]!="#FFAABB") throw std::runtime_error("User-word enable and placement preferences did not persist");
         if (restored.get()["dark_background_color"]!="#202020" || restored.get()["background_color"]!="#FAFBFF" || restored.get()["show_preedit"]!=true) throw std::runtime_error("Independent palettes and preedit setting did not persist");
         if (restored.get()["full_width_digits"]!=true || restored.get()["full_width_symbols"]!=true) throw std::runtime_error("Width preferences did not persist");
         if (restored.get()["english_max_distance"]!=0) throw std::runtime_error("English distance did not persist");

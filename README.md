@@ -87,9 +87,19 @@ Pinyin and seven Shuangpin schemes are supported: Xiaohe, Natural Code, Microsof
 | 单独 Shift 或 Ctrl+Space / Shift alone or Ctrl+Space | 中英切换，切换英文时提交原始输入 / Toggle Chinese and English; commit raw input when entering English |
 | Ctrl+, | 全半角切换 / Toggle full-width and half-width input |
 
-英文词典内置 370,105 个词条。输入和候选词默认都至少需要 6 个字母，完整输入与词条的莱文斯坦距离默认不超过 1（0 表示仅精确匹配）。精确匹配优先，其余按词频排列，默认使用淡黄色背景。在折叠的「默认词典配置」中可调整词典路径、最短长度、最大编辑距离和英文词前置/后置。用户词与英文词都默认插入模型结果之前，同一侧按用户词、英文词的顺序加入。重复结果默认按模型、用户词、英文词确定来源。
+英文词典内置 370,105 个词条。输入和候选词默认都至少需要 6 个字母，完整输入与词条的莱文斯坦距离默认不超过 1（0 表示仅精确匹配）。精确匹配优先，其余按词频排列，默认使用淡黄色背景。在「默认词典配置」中可调整词典路径、最短长度和最大编辑距离。
 
-The bundled English dictionary contains 370,105 words. Both the input and candidate words default to a minimum of 6 letters. The default maximum full-word Levenshtein distance is 1 (0 accepts exact words only). Exact words rank first, followed by frequency-ranked eligible words, with a pale yellow background. Its path, minimum length, maximum edit distance and placement before/after model candidates are under collapsed default dictionary settings. User and English words default to before model candidates, in that order on either side. Duplicate provenance defaults to model, user, then English.
+The bundled English dictionary contains 370,105 words. Both the input and candidate words default to a minimum of 6 letters. The default maximum full-word Levenshtein distance is 1 (0 accepts exact words only). Exact words rank first, followed by frequency-ranked eligible words, with a pale yellow background. Its path, minimum length and maximum edit distance are under the default dictionary settings.
+
+### 候选排序与配色 / Ranking and colors
+
+上屏文字和消耗的输入长度相同时，候选合并，各来源只计分一次。默认模型 100、用户词 40、英文 20、传统词典 0。在「候选排序权重」中可调整。平分时依次参考用户词频、模型、英文、非精确用户词和传统词典的内部顺序。升级时，原先开启的用户词前置和英文词前置分别转换为 140 和 120。
+
+模型与用户词同时命中时默认显示桃红色。可在「多来源候选配色」中为每种组合分别设置亮色和暗色。传统词典不改变底色。高亮后按 Delete 只删除匹配的用户记录，重新生成时模型或传统词典仍可能给出同一个词。
+
+Candidates merge when they commit the same text and consume the same amount of input. Each source contributes its weight once. Defaults are 100 for model, 40 for user, 20 for English and 0 for traditional. Adjust them under 候选排序权重. Ties use user frequency, model order, English order, lower-priority user matches and traditional order, in sequence. Existing user-first and English-first preferences migrate to weights of 140 and 120 when enabled.
+
+Model and user matches share a pink highlight by default. 多来源候选配色 sets separate light and dark colors for each combination. Traditional matches do not change the tint. Delete removes only the matching user entry. The model or traditional dictionary may still suggest the same word.
 
 Euphony 注册现代 Windows 宿主与 COM-less 激活能力，支持 Windows Terminal 的输入法选择。更新后需通过安装包或现有 Install 命令重新注册输入法，并重开 Terminal。
 
@@ -115,13 +125,13 @@ Euphony 在本机处理拼音和上文，使用应用提供的光标前文本生
 
 Euphony processes pinyin and context locally, using text before the cursor supplied by the application to generate candidates. You can disable application context in settings. When context is unavailable, it uses consecutive commits within the session. Password and private fields disable context reading, inference, and learning.
 
-「仅精确匹配时优先用户词」默认开启：用户词只匹配输入前缀、简拼或未完成音节时，排在模型结果之后。关闭后可优先显示前缀用户词；多字输入中的单字记忆始终不前置。高亮用户词后按 Delete 可删除记忆并重新生成候选。
+「仅精确匹配时优先用户词」默认限制前缀、简拼和未完成音节的加分。只消费部分输入的单字记忆不加分。
 
-“Prioritize user words only for exact matches” is enabled by default. User words matching a prefix, abbreviation, or unfinished syllable follow model results. Disabling it allows prefix user words to lead; single-character memories never receive priority for longer input. Highlight a user word and press Delete to forget it and regenerate candidates.
+The exact-match preference limits the bonus for prefixes, initials and incomplete syllables. A single-character user entry that consumes only part of the input receives no bonus.
 
-用户词默认采用混合召回，也可选择仅规则或仅模型。无法编码的词仍可通过规则召回。「用户词优先」控制规则命中的排序。关闭「启用用户词」会停止召回和学习，保留已有记录。只关闭「记住词库选择」可继续使用和删除旧词。
+用户词默认采用混合召回，也可选择仅规则或仅模型。无法编码的词仍可通过规则召回。关闭「启用用户词」会停止召回和学习，保留已有记录。只关闭「记住词库选择」可继续使用和删除旧词。
 
-User words use hybrid retrieval by default. You can also choose rules only or model only. Rules can recall entries the model cannot encode. “User words first” controls rule match priority. Disabling user words stops retrieval and learning while retaining saved entries. Disable only “Remember dictionary selections” to keep using and deleting existing entries without learning new ones.
+User words use hybrid retrieval by default. You can also choose rules only or model only. Rules can recall entries the model cannot encode. Disabling user words stops retrieval and learning while retaining saved entries. Disable only “Remember dictionary selections” to keep using and deleting existing entries without learning new ones.
 
 用户数据保存在 `%LOCALAPPDATA%\Euphony`。第一次创建 `user.sqlite3` 时会导入旧版 `learning.json` 的词条和频次，并保留原文件。之后以数据库为准，即使删空也不会重复导入。切换模型时会按需重新编码，可在设置中查看进度或暂停。正常退出会等待写入完成，异常终止可能丢失尚未写入的操作。
 
