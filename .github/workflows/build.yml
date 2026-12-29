@@ -100,17 +100,11 @@ jobs:
             data/zh_CN.lm
             .deps/traditional/cache
           key: windows-installed-dependencies-${{ steps.dependencies.outputs.key }}-${{ hashFiles('traditional/sources.json', 'vcpkg.json') }}
-      - name: Prepare core SDK, WebView2 and KenLM
+      - name: Prepare SDKs and build the private DLL, broker and both TSF architectures
         env:
           VCPKG_ROOT: C:/vcpkg
           VCPKG_BINARY_SOURCES: ${{ inputs.clean_dependencies == true && 'clear' || '' }}
-        run: |
-          pixi run python tools/download_core.py
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          pixi run setup
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Build private LLVM-MinGW DLL, MSVC consumer and both TSF architectures
-        run: pixi run python tools/workflow.py build
+        run: pixi run build
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14'

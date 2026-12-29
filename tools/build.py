@@ -5,7 +5,7 @@ import json
 import os
 import subprocess
 from version import PACKAGE
-from download_core import SDK
+from download_core import ensure_sdk
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -35,7 +35,7 @@ def main():
     parser.add_argument("action", choices=["configure", "build", "test", "package"])
     parser.add_argument("--arch", choices=["x64", "x86"], default="x64")
     parser.add_argument("--target", default=None)
-    parser.add_argument("--core-sdk", type=Path, default=os.environ.get("PHONO_CORE_SDK_DIR", SDK))
+    parser.add_argument("--core-sdk", type=Path, default=os.environ.get("PHONO_CORE_SDK_DIR") or None)
     parser.add_argument("--build-dir", type=Path, default=None,
         help="Use a separate build directory when an installed development DLL is in use")
     parser.add_argument("--install-dir", type=Path, default=PACKAGE,
@@ -46,7 +46,11 @@ def main():
     def run(command, **kwargs):
         return subprocess.run(command, cwd=ROOT, env=env, check=True, **kwargs)
     if args.action == "configure":
-        run(["cmake", "-S", str(ROOT), "-B", str(build), "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", f"-DEUPHONY_TSF_ONLY={'ON' if args.arch == 'x86' else 'OFF'}", f"-DPHONO_CORE_SDK_DIR={args.core_sdk.resolve()}"])
+        options = [f"-DEUPHONY_TSF_ONLY={'ON' if args.arch == 'x86' else 'OFF'}"]
+        if args.arch == "x64":
+            sdk = args.core_sdk.resolve() if args.core_sdk else ensure_sdk()
+            options.append(f"-DPHONO_CORE_SDK_DIR={sdk.as_posix()}")
+        run(["cmake", "-S", str(ROOT), "-B", str(build), "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", *options])
     elif args.action == "build":
         command = ["cmake", "--build", str(build), "--parallel", "4"]
         if args.target:

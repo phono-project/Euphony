@@ -1,4 +1,4 @@
-"""Prepare the official WebView2 SDK and KenLM dependencies."""
+"""Prepare the pinned phono-core and WebView2 SDKs and KenLM dependencies."""
 from pathlib import Path
 import urllib.request
 import zipfile
@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import hashlib
 import json
+from download_core import ensure_sdk
 
 ROOT = Path(__file__).resolve().parents[1]
 DEPENDENCIES = json.loads((ROOT / "dependencies.json").read_text(encoding="utf-8"))
@@ -34,6 +35,8 @@ def setup_kenlm():
         "--disable-metrics"], cwd=ROOT, check=True)
 
 def main():
+    if not os.environ.get("PHONO_CORE_SDK_DIR"):
+        print(f"phono-core SDK ready: {ensure_sdk()}", flush=True)
     target = ROOT / ".deps" / "webview2"
     target.mkdir(parents=True, exist_ok=True)
     package = target / "webview2.nupkg"

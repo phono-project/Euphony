@@ -175,14 +175,13 @@ Source builds require Pixi, Visual Studio’s C++ Desktop workload and Windows S
 
 ```powershell
 pixi install --locked
-pixi run python tools/download_core.py
 pixi run package
 pixi run verify
 ```
 
-`package` 生成 portable 包 `dist/Euphony-<version>-windows-x64.zip`；`verify` 运行自动检查。架构、依赖准备、桌面测试和发布流程见 [开发、验证与发布文档](docs/verification.md)。
+`pixi run build` 会自动准备锁定的 phono-core SDK，也可通过 `PHONO_CORE_SDK_DIR` 指定本地 SDK。`package` 生成 portable 包 `dist/Euphony-<version>-windows-x64.zip`；`verify` 运行自动检查。架构、依赖准备、桌面测试和发布流程见 [开发、验证与发布文档](docs/verification.md)。
 
-`package` creates the portable archive `dist/Euphony-<version>-windows-x64.zip`; `verify` runs automated checks. See the [development, validation, and release guide](docs/verification.md) for architecture, dependency setup, desktop tests, and releases.
+`pixi run build` prepares the pinned phono-core SDK automatically. Set `PHONO_CORE_SDK_DIR` to use a local SDK. `package` creates the portable archive `dist/Euphony-<version>-windows-x64.zip`; `verify` runs automated checks. See the [development, validation, and release guide](docs/verification.md) for architecture, dependency setup, desktop tests, and releases.
 
 贡献代码前运行相关检查。依赖来源、词典行为和图标说明见 [THIRD_PARTY.md](THIRD_PARTY.md)、[data/README.md](data/README.md) 和 [img/README.md](img/README.md)。
 

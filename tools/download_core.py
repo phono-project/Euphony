@@ -10,20 +10,30 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = json.loads((ROOT / "dependencies.json").read_text(encoding="utf-8"))["core"]
-SDK = ROOT / ".deps" / f"phono-core-{LOCK['version']}-windows-x64"
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--target", choices=LOCK["assets"], default="windows-x64")
-    parser.add_argument("--output", type=Path)
-    args = parser.parse_args()
-    asset = LOCK["assets"][args.target]
-    if not args.output:
-        args.output = ROOT / ".deps" / f"phono-core-{LOCK['version']}-{args.target}"
-    installed_version = args.output / "share/phono-core/VERSION"
-    if installed_version.is_file() and installed_version.read_text(encoding="utf-8").strip() == LOCK["version"]:
-        print(args.output.resolve())
-        return
+
+def installed(output, target):
+    version = output / "share/phono-core/VERSION"
+    cmake = output / "lib/cmake/phono-core"
+    files = [
+        cmake / f"phono-core{suffix}.cmake"
+        for suffix in ("Config", "ConfigVersion", "Targets", "Targets-release")
+    ]
+    files.extend([output / "include/phono-core/phono_api.h", output / "share/licenses/phono-core/LICENSE"])
+    if target == "windows-x64":
+        files.extend([output / "bin/phono_core.dll", output / "lib/phono_core.lib"])
+    else:
+        files.append(output / "lib/libphono_core.so")
+    return (version.is_file() and version.read_text(encoding="utf-8").strip() == LOCK["version"]
+            and all(path.is_file() for path in files))
+
+
+def ensure_sdk(target="windows-x64", output=None):
+    asset = LOCK["assets"][target]
+    if output is None:
+        output = ROOT / ".deps" / f"phono-core-{LOCK['version']}-{target}"
+    if installed(output, target):
+        return output.resolve()
     cache = ROOT / ".deps/core-downloads"
     cache.mkdir(parents=True, exist_ok=True)
     base = f"https://github.com/{LOCK['repository']}/releases/download/v{LOCK['version']}/"
@@ -45,16 +55,25 @@ def main():
     if digest != asset["sha256"]:
         archive.unlink()
         raise SystemExit("Core SDK checksum mismatch")
-    args.output.mkdir(parents=True, exist_ok=True)
+    output.mkdir(parents=True, exist_ok=True)
     if archive.suffix == ".zip":
         with zipfile.ZipFile(archive) as source:
-            source.extractall(args.output)
+            source.extractall(output)
     else:
         with tarfile.open(archive) as source:
-            source.extractall(args.output, filter="data")
-    if (args.output / "share/phono-core/VERSION").read_text(encoding="utf-8").strip() != LOCK["version"]:
-        raise SystemExit("Core SDK version mismatch")
-    print(args.output.resolve())
+            source.extractall(output, filter="data")
+    if not installed(output, target):
+        raise SystemExit(f"Incomplete or incompatible phono-core SDK in {output}")
+    return output.resolve()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--target", choices=LOCK["assets"], default="windows-x64")
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    print(ensure_sdk(args.target, args.output))
+
 
 if __name__ == "__main__":
     main()
