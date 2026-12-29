@@ -74,7 +74,13 @@ def main():
             prepare(name, asset)
     # Keep inherited MSVC/vcpkg toolchain settings out of the private build.
     os.environ.pop("CMAKE_TOOLCHAIN_FILE", None)
-    options = [f"-DPHONO_CORE_SDK_DIR={os.environ.get('PHONO_CORE_SDK_DIR', '')}"]
+    if os.name != "nt":
+        sdk = os.environ.get("PHONO_CORE_SDK_DIR")
+        if not sdk:
+            import sys
+            sdk = subprocess.check_output([sys.executable, ROOT / "tools/download_core.py",
+                                           "--target", "linux-x86_64"], text=True).strip()
+        options = [f"-DPHONO_CORE_SDK_DIR={sdk}"]
     if os.name == "nt":
         tools = DEPS / "llvm-mingw/bin"
         os.environ["PATH"] = str(tools) + os.pathsep + os.environ["PATH"]

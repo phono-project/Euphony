@@ -32,6 +32,7 @@ struct Settings {
     std::string contextJson;
     int slots = 4;
     uint64_t revision = 0;
+    bool useLexicon = false;
     bool operator==(const Settings &) const = default;
 };
 struct Request {
@@ -58,9 +59,10 @@ struct Result {
 };
 
 // All core handles live on this single worker. No UI object crosses threads.
+class Lexicon;
 class Core {
 public:
-    Core();
+    explicit Core(Lexicon* lexicon = nullptr);
     ~Core();
     Result infer(const Request &);
 private:
@@ -75,9 +77,10 @@ public:
     explicit Worker(Inference inference);
     ~Worker();
     void submit(Request request, Completion completion);
+    void persist(std::function<void()> write);
     void stop();
 private:
-    struct Job { Request request; Completion completion; };
+    struct Job { Request request; Completion completion; std::function<void()> write; };
     void run();
     Inference inference_;
     std::mutex mutex_;

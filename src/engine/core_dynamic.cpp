@@ -1,89 +1,11 @@
 // Adapted from phono-fcitx5-addon; Apache-2.0. Dynamic C ABI loading replaces link-time calls.
 #include "worker.h"
 #include "presentation.h"
-#include <phono_api.h>
-#ifdef _WIN32
-#include "common/win_util.h"
-#include <windows.h>
-#else
-#include <dlfcn.h>
-#endif
-#include <filesystem>
-#include <nlohmann/json.hpp>
-#include <algorithm>
-#include <stdexcept>
-#include <utility>
+#include "sdk.h"
+#include "lexicon.h"
 
 namespace euphony {
 namespace {
-struct Api {
-#ifdef _WIN32
-    HMODULE library = nullptr;
-    void close() { FreeLibrary(library); }
-#else
-    void* library = nullptr;
-    void close() { dlclose(library); }
-#endif
-    decltype(&::phono_engine_create) phono_engine_create = nullptr;
-    decltype(&::phono_engine_destroy) phono_engine_destroy = nullptr;
-    decltype(&::phono_session_beam_size) phono_session_beam_size = nullptr;
-    decltype(&::phono_engine_segment_pinyin) phono_engine_segment_pinyin = nullptr;
-    decltype(&::phono_tokenizer_find_pinyin_id_exact) phono_tokenizer_find_pinyin_id_exact = nullptr;
-    decltype(&::phono_tokenizer_encode_context) phono_tokenizer_encode_context = nullptr;
-    decltype(&::phono_context_manager_create) phono_context_manager_create = nullptr;
-    decltype(&::phono_context_manager_destroy) phono_context_manager_destroy = nullptr;
-    decltype(&::phono_context_manager_get_auto) phono_context_manager_get_auto = nullptr;
-    decltype(&::phono_session_create) phono_session_create = nullptr;
-    decltype(&::phono_session_destroy) phono_session_destroy = nullptr;
-    decltype(&::phono_session_replace_context) phono_session_replace_context = nullptr;
-    decltype(&::phono_session_generate) phono_session_generate = nullptr;
-    decltype(&::phono_generate_result_free) phono_generate_result_free = nullptr;
-    decltype(&::phono_free) phono_free = nullptr;
-    decltype(&::phono_error_name) phono_error_name = nullptr;
-    decltype(&::phono_last_error_message) phono_last_error_message = nullptr;
-    explicit Api(const std::string& filename) {
-#ifdef _WIN32
-        auto path = std::filesystem::absolute(std::filesystem::path(wide(filename)));
-        library = LoadLibraryExW(path.c_str(), nullptr,
-            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-        if (!library) throw std::runtime_error("Cannot load phono-core library (Windows error " + std::to_string(GetLastError()) + "): " + filename);
-#else
-        // The SDK's cpuinfo tables live for the process lifetime. Unmapping
-        // the DSO loses their only roots and reinitializes them on next load.
-        library = dlopen(filename.c_str(), RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE);
-        if (!library) throw std::runtime_error(dlerror());
-#endif
-        try {
-            phono_engine_create = symbol<decltype(phono_engine_create)>("phono_engine_create");
-            phono_engine_destroy = symbol<decltype(phono_engine_destroy)>("phono_engine_destroy");
-            phono_session_beam_size = symbol<decltype(phono_session_beam_size)>("phono_session_beam_size");
-            phono_engine_segment_pinyin = symbol<decltype(phono_engine_segment_pinyin)>("phono_engine_segment_pinyin");
-            phono_tokenizer_find_pinyin_id_exact = symbol<decltype(phono_tokenizer_find_pinyin_id_exact)>("phono_tokenizer_find_pinyin_id_exact");
-            phono_tokenizer_encode_context = symbol<decltype(phono_tokenizer_encode_context)>("phono_tokenizer_encode_context");
-            phono_context_manager_create = symbol<decltype(phono_context_manager_create)>("phono_context_manager_create");
-            phono_context_manager_destroy = symbol<decltype(phono_context_manager_destroy)>("phono_context_manager_destroy");
-            phono_context_manager_get_auto = symbol<decltype(phono_context_manager_get_auto)>("phono_context_manager_get_auto");
-            phono_session_create = symbol<decltype(phono_session_create)>("phono_session_create");
-            phono_session_destroy = symbol<decltype(phono_session_destroy)>("phono_session_destroy");
-            phono_session_replace_context = symbol<decltype(phono_session_replace_context)>("phono_session_replace_context");
-            phono_session_generate = symbol<decltype(phono_session_generate)>("phono_session_generate");
-            phono_generate_result_free = symbol<decltype(phono_generate_result_free)>("phono_generate_result_free");
-            phono_free = symbol<decltype(phono_free)>("phono_free");
-            phono_error_name = symbol<decltype(phono_error_name)>("phono_error_name");
-            phono_last_error_message = symbol<decltype(phono_last_error_message)>("phono_last_error_message");
-        } catch (...) { close(); throw; }
-    }
-    ~Api() { close(); }
-    template<class T> T symbol(const char* name) {
-#ifdef _WIN32
-        auto address = GetProcAddress(library, name);
-#else
-        auto address = dlsym(library, name);
-#endif
-        if (!address) throw std::runtime_error(std::string("phono-core ABI symbol missing: ") + name);
-        return reinterpret_cast<T>(address);
-    }
-};
 void check(const Api& api, phono_status status) {
     if (status != PHONO_OK) {
         throw std::runtime_error(std::string(api.phono_error_name(status)) + ": " +
@@ -120,17 +42,22 @@ struct Core::Impl {
     // Declared first so the library outlives every SDK-owned handle.
     std::unique_ptr<Api> api;
     std::unique_ptr<Handles> handles;
+    Lexicon* lexicon=nullptr;
+    void release() {
+        handles.reset();
+        if (lexicon) lexicon->detach();
+    }
     Settings settings;
     std::string loadError;
 };
-Core::Core() : impl_(std::make_unique<Impl>()) {}
+Core::Core(Lexicon* lexicon) : impl_(std::make_unique<Impl>()) { impl_->lexicon=lexicon; }
 Core::~Core() = default;
 Result Core::infer(const Request &request) {
     Result result;
     if (request.cancelled->load()) return result;
     const auto& settings = request.settings;
     if (settings.model.empty()) {
-        impl_->handles.reset();
+        impl_->release();
         impl_->loadError.clear();
         return result;
     }
@@ -143,7 +70,7 @@ Result Core::infer(const Request &request) {
         const auto& old = impl_->settings;
         if (old.model != settings.model || old.library != settings.library ||
             old.engineJson != settings.engineJson || old.revision != settings.revision)
-            impl_->handles.reset();
+            impl_->release();
         if (old.library != settings.library) impl_->api.reset();
         impl_->settings = settings;
         impl_->loadError.clear();
@@ -159,11 +86,14 @@ Result Core::infer(const Request &request) {
             }
             auto& h = *impl_->handles;
             h.clearSession();
+            if (impl_->lexicon && !settings.useLexicon) impl_->lexicon->detach();
             check(h.api, h.api.phono_context_manager_create(h.engine,
                 settings.contextJson.c_str(), settings.slots, &h.manager));
             check(h.api, h.api.phono_session_create(h.engine, settings.contextJson.c_str(), &h.session));
+            if (impl_->lexicon && settings.useLexicon)
+                impl_->lexicon->attach(h.engine,h.session);
         } catch (const std::exception& error) {
-            impl_->handles.reset();
+            impl_->release();
             impl_->loadError = error.what();
             throw;
         }
