@@ -6,15 +6,18 @@
 #include <util/string_piece.hh>
 #include <algorithm>
 #include <cmath>
-#include <mutex>
 #include <stdexcept>
 #include <string>
-#include <unordered_map>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 namespace euphony {
 namespace {
 std::string nativeFilename(const std::filesystem::path& file) {
+#ifndef _WIN32
+    return file.string();
+#else
     // Upstream KenLM uses the narrow Windows CRT file API. Prefer an ASCII
     // short name, then a lossless native code-page name; never open a different
     // path after replacement characters have been substituted.
@@ -37,6 +40,7 @@ std::string nativeFilename(const std::filesystem::path& file) {
         result.data(), size, nullptr, used) || substituted)
         throw std::runtime_error("KenLM cannot open this path; choose an ASCII model path");
     return result;
+#endif
 }
 std::vector<size_t> utf8Boundaries(std::string_view text) {
     std::vector<size_t> boundaries{0};
@@ -65,14 +69,7 @@ struct LanguageModel::Impl {
     State allocate() const { return {std::vector<uint64_t>((model->StateSize() + sizeof(uint64_t) - 1) / sizeof(uint64_t))}; }
 };
 LanguageModel::LanguageModel(const std::filesystem::path& path) {
-    // Retained engines can overlap during configuration changes. Share the
-    // read-only mapping instead of loading another copy of a large model.
-    static std::mutex mutex;
-    static std::unordered_map<std::wstring, std::weak_ptr<const Impl>> models;
-    const auto canonical = std::filesystem::weakly_canonical(path).native();
-    std::lock_guard lock(mutex);
-    impl_ = models[canonical].lock();
-    if (!impl_) { impl_ = std::make_shared<Impl>(path); models[canonical] = impl_; }
+    impl_ = std::make_shared<Impl>(path);
 }
 LanguageModel::~LanguageModel() = default;
 LanguageModel::State LanguageModel::nullState() const {

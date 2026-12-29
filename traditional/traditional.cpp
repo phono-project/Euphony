@@ -109,7 +109,7 @@ int create(et_engine *e, et_context **out) {
 int type(et_context *c, const char *input) {
     if (!c || !input || !*input) return ET_INVALID;
     return guarded([&] {
-        if (std::string_view(input).size() + c->ctx.size() > 128) return ET_INVALID;
+        if (std::string_view(input).size() + c->ctx.size() > ET_MAX_KEYS) return ET_INVALID;
         for (char ch : std::string_view(input))
             if (ch != '\'' && !c->runtime->accepts(ch)) return ET_INVALID;
         // A caller may pass the previous view's input. Refresh and type

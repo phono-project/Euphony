@@ -6,7 +6,7 @@
 #include <vector>
 
 namespace euphony {
-// Owns the official libime KenLM data; no libime or Fcitx runtime is needed.
+// Direct KenLM adapter for custom TSV dictionaries and ARPA models.
 class LanguageModel {
 public:
     // KenLM's virtual interface writes a POD state. uint64_t storage keeps it

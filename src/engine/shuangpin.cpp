@@ -3,11 +3,20 @@
 #include "shuangpin.h"
 #include "shuangpin_tables.h"
 #include "dictionary.h"
+#include "traditional_runtime.h"
 #include <algorithm>
 #include <stdexcept>
 #include <map>
 
 namespace euphony {
+ShuangpinProfile::ShuangpinProfile(const Traditional& engine) {
+    constexpr std::string_view keys = "abcdefghijklmnopqrstuvwxyz;";
+    for (char a : keys) for (char b : keys) {
+        std::string pair{a,b};
+        auto alternatives = engine.readings(pair);
+        if (!alternatives.empty()) table_.emplace(pair,std::move(alternatives));
+    }
+}
 ShuangpinProfile::ShuangpinProfile(std::string_view scheme, const std::unordered_set<std::string>& valid) {
     const SP_C* finals = nullptr;
     const SP_S* initials = nullptr;

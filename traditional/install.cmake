@@ -1,6 +1,12 @@
 # Included only by the x64 application, never by the TSF-only build.
 set(private_build "${CMAKE_CURRENT_SOURCE_DIR}/build/traditional")
 set(private_deps "${CMAKE_CURRENT_SOURCE_DIR}/.deps/traditional")
+add_custom_target(stage_traditional
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/data"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${private_build}/EuphonyTraditional.dll" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${private_build}/data/sc.dict" "${private_build}/data/mixed.tsv"
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/data/" VERBATIM)
+add_dependencies(EuphonyBroker stage_traditional)
 install(FILES "${private_build}/EuphonyTraditional.dll" DESTINATION .)
 install(FILES "${private_build}/data/sc.dict" "${private_build}/data/mixed.tsv" DESTINATION data)
 set(notices licenses/traditional)

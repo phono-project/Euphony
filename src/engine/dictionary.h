@@ -32,12 +32,17 @@ public:
     explicit Dictionary(const std::filesystem::path& path);
     std::vector<DictionaryCandidate> lookup(std::string_view raw, size_t limit = 64,
         std::string_view history = {}, bool unigramOnly = false) const;
+    // With libime, only mixed spellings and learned phrases need a rule trie.
+    void loadReadings(const std::filesystem::path& source);
+    std::vector<DictionaryCandidate> rules(std::string_view raw) const { return matches(raw,true,64); }
+    const auto& selections() const { return learned_; }
+    void copyLearning(const Dictionary& previous);
     void setLanguageModel(std::shared_ptr<const LanguageModel> model) { languageModel_ = std::move(model); }
     void setUserWordsExactOnly(bool value) { userWordsExactOnly_ = value; }
     void setUserWordsEnabled(bool value) { userWordsEnabled_ = value; }
     const std::unordered_set<std::string>& syllables() const { return syllables_; }
     std::string modelReading(const std::vector<std::string>& segments, std::string_view text) const;
-    size_t size() const { return entries_.size(); }
+    size_t size() const { return systemSize_ ? systemSize_ : entries_.size(); }
     void learn(std::string_view pinyin, std::string_view text);
     uint32_t frequency(std::string_view pinyin, std::string_view text) const;
     uint32_t priority(const DictionaryCandidate& candidate) const;
@@ -52,6 +57,7 @@ private:
         const LanguageModel::State* context = nullptr, bool unigramOnly = false) const;
     double rank(const Entry&) const;
     void addLearnedEntry(std::string_view pinyin,std::string_view text);
+    size_t systemSize_ = 0;
     std::vector<Entry> entries_;
     std::vector<Node> full_{1}, initials_{1};
     std::unordered_set<std::string> syllables_;

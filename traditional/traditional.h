@@ -6,6 +6,7 @@ extern "C" {
 #endif
 
 #define ET_ABI 1u
+#define ET_MAX_KEYS 128u
 typedef struct et_engine et_engine;
 typedef struct et_context et_context;
 enum et_result { ET_OK, ET_INVALID, ET_STALE, ET_RESOURCE, ET_FAILED };

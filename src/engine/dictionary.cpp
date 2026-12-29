@@ -9,7 +9,9 @@
 #include <stdexcept>
 #include <unordered_set>
 #include <mutex>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 namespace euphony {
 namespace {
@@ -174,6 +176,32 @@ Dictionary::Dictionary(const std::filesystem::path& path) {
         insert(initials_, initials, id);
     }
     if (entries_.empty()) throw std::runtime_error("libime dictionary contains no usable entries");
+}
+void Dictionary::loadReadings(const std::filesystem::path& source) {
+    std::ifstream in(source);
+    if (!in) throw std::runtime_error("Cannot open system reading table");
+    // Keep only single-character pronunciations for abbreviated model completions.
+    // Do not construct a second full system dictionary in the broker.
+    for (std::string line; std::getline(in,line);) {
+        if (line.empty() || line.front()=='#') continue;
+        ++systemSize_;
+        if (line.find('\'') != std::string::npos) continue;
+        Entry entry{};
+        std::istringstream fields(line);
+        if (!(fields >> entry.text >> entry.pinyin >> entry.weight)) continue;
+        syllables_.insert(entry.pinyin);
+        entry.userOnly = true;
+        insert(initials_,entry.pinyin.substr(0,1),static_cast<uint32_t>(entries_.size()));
+        entries_.push_back(std::move(entry));
+    }
+}
+void Dictionary::copyLearning(const Dictionary& previous) {
+    learned_ = previous.learned_;
+    saved_ = previous.saved_;
+    for (const auto& [key,count] : learned_) {
+        const auto split = key.find('\t');
+        if (count && split!=key.npos) addLearnedEntry(key.substr(0,split),key.substr(split+1));
+    }
 }
 std::string Dictionary::modelReading(const std::vector<std::string>& segments, std::string_view text) const {
     std::string reading;
@@ -506,8 +534,7 @@ void Dictionary::saveLearning(const std::filesystem::path& file) const {
     std::filesystem::create_directories(file.parent_path());
     auto temporary = file; temporary += ".tmp";
     std::unordered_map<std::string, uint32_t> merged;
-    // Configuration updates can keep an older engine alive until its active
-    // compositions finish. Preserve selections written by either instance.
+    // Merge only local deltas so an unchanged snapshot cannot resurrect a deletion.
     try {
         std::ifstream existing(file);
         if (existing) {
@@ -527,10 +554,14 @@ void Dictionary::saveLearning(const std::filesystem::path& file) const {
     { std::ofstream out(temporary, std::ios::trunc); if (!out) return;
       out << nlohmann::json{{"schema_version", "1.0"}, {"selections", merged}}.dump(2);
       if (!out) return; }
+#ifdef _WIN32
     if (!MoveFileExW(temporary.c_str(),file.c_str(),MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         const auto error=GetLastError(); DeleteFileW(temporary.c_str());
         throw std::runtime_error("Cannot persist dictionary selections (Windows error "+std::to_string(error)+")");
     }
+#else
+    std::filesystem::rename(temporary,file);
+#endif
     saved_ = learned_;
 }
 }
