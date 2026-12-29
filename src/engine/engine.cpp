@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "lexicon.h"
 #include "dictionary.h"
 #include "language_model.h"
 #include "presentation.h"
@@ -70,13 +71,18 @@ std::string pathString(const std::filesystem::path& file) {
     const auto bytes=file.u8string();
     return {reinterpret_cast<const char*>(bytes.data()),bytes.size()};
 }
+bool ruleWords(const json& c) {
+    return c.value("user_words_enabled",true) && c.value("user_word_mode","hybrid")!="model";
+}
+bool modelWords(const json& c) {
+    return c.value("user_words_enabled",true) && c.value("user_word_mode","hybrid")!="rules";
+}
 struct Resources {
     std::unique_ptr<Dictionary> dictionary;
     std::shared_ptr<const LanguageModel> languageModel;
     std::unique_ptr<ShuangpinProfile> shuangpin;
     std::unique_ptr<Traditional> traditional;
     std::string dictionaryError, languageModelError;
-    std::filesystem::path learningFile;
 
     explicit Resources(const json& config) {
         const auto data = directory() / "data";
@@ -84,8 +90,6 @@ struct Resources {
         const auto lm = config.value("language_model_path","");
         const auto scheme = config.value("input_mode","pinyin")=="shuangpin"
             ? config.value("shuangpin_scheme","xiaohe") : std::string{};
-        const auto user = config.value("user_directory","");
-        if (!user.empty()) learningFile = std::filesystem::u8path(user) / "learning.json";
         std::error_code error;
         const bool bundled = std::filesystem::equivalent(path,data / "libime.tsv",error);
         if (bundled && !lm.empty() && !lm.ends_with(".arpa")) {
@@ -110,19 +114,21 @@ struct Resources {
             if (dictionary) dictionary->setLanguageModel(languageModel);
         } catch (const std::exception& e) { languageModelError = e.what(); }
     }
-    void attachLearning(const json& config, const Resources* previous = nullptr) {
+    void displayWord(const std::string& py,const std::string& word,uint32_t count) {
         if (!dictionary) return;
-        if (previous && previous->dictionary && previous->learningFile==learningFile)
-            dictionary->copyLearning(*previous->dictionary);
-        else if (!learningFile.empty()) dictionary->loadLearning(learningFile);
-        dictionary->setUserWordsExactOnly(config.value("user_words_exact_only",true));
-        dictionary->setUserWordsEnabled(config.value("user_words_enabled",true));
-        if (!traditional) return;
-        for (const auto& [key,count] : dictionary->selections()) {
-            const auto split=key.find('\t');
-            if (count && split!=key.npos) traditional->userWord(key.substr(0,split),key.substr(split+1),true);
+        bool existed=dictionary->frequency(py,word)!=0;
+        dictionary->setFrequency(py,word,count);
+        if (traditional && existed!=(count!=0)) traditional->userWord(py,word,count!=0);
+    }
+    void attachLearning(const json& config,const Frequencies& words) {
+        if (!dictionary) return;
+        for (const auto& [key,count]:words) {
+            auto split=key.find('\t');
+            displayWord(key.substr(0,split),key.substr(split+1),count);
         }
-        traditional->enable(config.value("user_words_enabled",true));
+        dictionary->setUserWordsExactOnly(config.value("user_words_exact_only",true));
+        dictionary->setUserWordsEnabled(ruleWords(config));
+        if (traditional) traditional->enable(ruleWords(config));
     }
 };
 std::unique_ptr<EnglishDictionary> loadEnglish(const json& config) {
@@ -145,7 +151,14 @@ struct Engine::Change {
 struct Engine::Impl : Resources {
     json config;
     std::unique_ptr<EnglishDictionary> englishDictionary;
+    Lexicon lexicon;
     std::unique_ptr<Core> core;
+    Frequencies words;
+    struct Pending { uint32_t confirmed; size_t remaining; };
+    struct Written { std::string key; uint32_t count; bool saved; };
+    std::unordered_map<std::string,Pending> pendingWords;
+    std::deque<Written> writes;
+    bool writeFailed=false;
     std::unordered_map<std::string, State> states;
     uint64_t nextId = 1, nextCandidateGeneration = 0;
     std::mutex completionsMutex;
@@ -159,10 +172,12 @@ struct Engine::Impl : Resources {
         worker([this, infer=std::move(inference)](const Request& request) {
             if (request.settings.model.empty()) return core ? core->infer(request) : Result{};
             if (infer) return infer(request);
-            if (!core) core = std::make_unique<Core>();
+            if (!core) core = std::make_unique<Core>(&lexicon);
             return core->infer(request);
         }) {
-        attachLearning(config);
+        words=lexicon.open(std::filesystem::u8path(config.value("user_directory","")));
+        attachLearning(config,words);
+        lexicon.pause(config.value("pause_user_encoding",false));
         try { englishDictionary = loadEnglish(config); }
         catch (const std::exception& error) { englishDictionaryError=error.what(); }
         warmup();
@@ -183,9 +198,44 @@ struct Engine::Impl : Resources {
         });
     }
     ~Impl() {
+        lexicon.pause(true);
         worker.stop();
-        if (config.value("learning",true) && dictionary && !learningFile.empty()) {
-            try { dictionary->saveLearning(learningFile); } catch (...) { }
+    }
+    void display(const std::string& key,uint32_t count) {
+        const auto split=key.find('\t');
+        if (count) words[key]=count;
+        else words.erase(key);
+        displayWord(key.substr(0,split),key.substr(split+1),count);
+    }
+    void changeWord(const std::string& py,const std::string& word,uint32_t count) {
+        const auto key=py+"\t"+word;
+        if (config.value("user_directory","").empty()) { display(key,count); return; }
+        auto& record=pendingWords.try_emplace(key,Pending{dictionary->frequency(py,word),0}).first->second;
+        ++record.remaining;
+        writeFailed=false;
+        display(key,count);
+        worker.persist([this,py,word,key,count] {
+            bool saved=false;
+            try { saved=lexicon.change(py,word,count); } catch (const std::exception&) {}
+            std::lock_guard lock(completionsMutex);
+            writes.push_back({key,count,saved});
+        });
+    }
+    void drainWrites() {
+        std::deque<Written> done;
+        { std::lock_guard lock(completionsMutex); done.swap(writes); }
+        for (const auto& w:done) {
+            auto it=pendingWords.find(w.key);
+            auto& record=it->second;
+            if (w.saved) record.confirmed=w.count;
+            if (--record.remaining) continue;
+            const auto confirmed=record.confirmed;
+            pendingWords.erase(it);
+            if (!w.saved) {
+                writeFailed=true;
+                display(w.key,confirmed);
+                for (auto& [name,state]:states) invalidate(state);
+            }
         }
     }
     Settings coreSettings() const {
@@ -197,7 +247,7 @@ struct Engine::Impl : Resources {
         auto library = pathString(directory() / "libphono_core.so");
 #endif
         return {config.value("model_directory", ""), library, engine.dump(),
-            config.value("context", json{{"schema_version", "1.0"}}).dump(), config.value("context_slots", 4), modelRevision};
+            config.value("context", json{{"schema_version", "1.0"}}).dump(), config.value("context_slots", 4), modelRevision, modelWords(config)};
     }
     size_t historyLimit() const { return static_cast<size_t>(std::clamp(config.value("history_characters", 256), 0, 8192)); }
     void cancel(State& state, bool freeze = false) {
@@ -565,7 +615,7 @@ struct Engine::Impl : Resources {
             std::string text; for (const auto& piece : presentation.pieces) text += piece.text;
             state.dictionary.push_back({text, presentation.committed, native.pinyin, false,
                 native.consumed, std::move(presentation.pieces),
-                config.value("user_words_enabled", true) && dictionary && dictionary->frequency(native.pinyin,presentation.committed) != 0,
+                ruleWords(config) && dictionary && dictionary->frequency(native.pinyin,presentation.committed) != 0,
                 dictionary && dictionary->priority(native) != 0});
         }
         if (state.dictionary.empty() && converted.tokens.empty() && !converted.invalid.empty()) {
@@ -638,7 +688,7 @@ struct Engine::Impl : Resources {
         state.cursor = state.raw.size();
         if (state.raw.empty()) {
             const auto sentence=state.selectedText();
-            if(config.value("learning",true) && dictionary) {
+            if(config.value("learning",true) && config.value("user_words_enabled",true) && dictionary) {
                 std::string pinyin;
                 for(const auto& selected:state.selected) {
                     if(!selected.learnable || selected.pinyin.empty()){pinyin.clear();break;}
@@ -646,11 +696,9 @@ struct Engine::Impl : Resources {
                     pinyin+=selected.pinyin;
                 }
                 if (!pinyin.empty()) {
-                    dictionary->learn(pinyin,sentence);
-                    if (traditional && dictionary->frequency(pinyin,sentence)==1)
-                        traditional->userWord(pinyin,sentence,true);
+                    auto count=dictionary->frequency(pinyin,sentence);
+                    if (count<UINT32_MAX) changeWord(pinyin,sentence,count+1);
                 }
-                if(!learningFile.empty()){try{dictionary->saveLearning(learningFile);}catch(...){}}
             }
             commit(state, output, sentence);
         }
@@ -761,10 +809,8 @@ struct Engine::Impl : Resources {
             if (user!=state.dictionary.end()) {
                 if (request.contains("candidate_generation") && request.at("candidate_generation").get<uint64_t>() != state.candidateGeneration) return false;
                 const auto reading=user->pinyin, word=user->commit;
-                dictionary->forget(reading,word);
-                if (traditional) traditional->userWord(reading,word,false);
+                changeWord(reading,word,0);
                 invalidateDeletedWord(reading,word);
-                if (!learningFile.empty()) dictionary->saveLearning(learningFile);
                 update(session,state);
                 return true;
             }
@@ -830,7 +876,8 @@ Engine::Engine(const json& config, std::function<Result(const Request&)> inferen
 Engine::~Engine() = default;
 std::shared_ptr<Engine::Change> Engine::prepare(const json& current, json next, bool reloadModel) {
     auto change=std::make_shared<Change>();
-    if (changed(current,next,{"dictionary_path","language_model_path","input_mode","user_directory"}) ||
+    if (changed(current,next,{"user_directory"})) throw std::runtime_error("Changing profiles requires a broker restart");
+    if (changed(current,next,{"dictionary_path","language_model_path","input_mode"}) ||
         (next.value("input_mode","pinyin")=="shuangpin" && changed(current,next,{"shuangpin_scheme"}))) {
         change->resources=std::make_unique<Resources>(next);
         auto& r=*change->resources;
@@ -842,7 +889,7 @@ std::shared_ptr<Engine::Change> Engine::prepare(const json& current, json next, 
     if (change->replaceEnglish) change->english=loadEnglish(next);
     // A rapid disable/enable can supersede the queued unload before it runs.
     change->reloadModel=reloadModel || changed(current,next,{"model_enabled"});
-    change->replaceModel=change->reloadModel || changed(current,next,{"engine","context","context_slots","model_directory","input_mode"});
+    change->replaceModel=change->reloadModel || modelWords(current)!=modelWords(next) || changed(current,next,{"engine","context","context_slots","model_directory","input_mode"});
     change->next=std::move(next);
     return change;
 }
@@ -850,11 +897,11 @@ void Engine::apply(Change& change,const std::function<void()>& persist) {
     auto& impl=*impl_;
     const auto& next=change.next;
     const bool historyChanged=changed(impl.config,next,{"history_characters","use_surrounding"});
-    const bool userChanged=changed(impl.config,next,{"user_words_enabled","user_words_exact_only"});
+    const bool userChanged=changed(impl.config,next,{"user_words_enabled","user_word_mode","user_words_exact_only"});
     const bool refresh=change.resources || change.replaceModel || change.replaceEnglish || historyChanged ||
         userChanged || changed(impl.config,next,{"invalid_input","prefer_unigram_single_syllable","model_in_split_mode",
         "english_min_letters","english_max_distance","english_words_first","user_words_first","candidate_source_priority"});
-    if (change.resources) change.resources->attachLearning(next,&impl);
+    if (change.resources) change.resources->attachLearning(next,impl.words);
     persist();
     if (refresh) for (auto& [name,state] : impl.states) {
         impl.invalidate(state);
@@ -867,7 +914,7 @@ void Engine::apply(Change& change,const std::function<void()>& persist) {
     // Leave replaced resources with the caller for destruction outside the lock.
     if (change.resources) std::swap(static_cast<Resources&>(impl),*change.resources);
     else if (userChanged && impl.dictionary) {
-        const bool enabled=next.value("user_words_enabled",true);
+        const bool enabled=ruleWords(next);
         impl.dictionary->setUserWordsEnabled(enabled);
         impl.dictionary->setUserWordsExactOnly(next.value("user_words_exact_only",true));
         if (impl.traditional) impl.traditional->enable(enabled);
@@ -876,16 +923,30 @@ void Engine::apply(Change& change,const std::function<void()>& persist) {
         impl.englishDictionary.swap(change.english);
         impl.englishDictionaryError.clear();
     }
+    if (changed(impl.config,next,{"pause_user_encoding"})) impl.lexicon.pause(next.value("pause_user_encoding",false));
     impl.config.swap(change.next);
     if (change.reloadModel) ++impl.modelRevision;
     if (change.replaceModel) impl.warmup();
 }
 json Engine::handle(const json& request) {
     auto& impl = *impl_;
+    impl.drainWrites();
     const auto op = request.value("op", "");
     if (op=="status") {
         impl.drain();
-        return {{"version",1},{"model_ready",impl.modelReady},{"traditional_backend",impl.traditional ? "libime" : "tsv"},
+        auto lexicon=impl.lexicon.status();
+        // The worker may still be tearing down the previous binding. Publish
+        // model-specific counters only after this configuration has warmed up.
+        if (!impl.modelReady || !modelWords(impl.config)) {
+            for (auto key : {"encoding_id","encoded","pending","unsupported","encoding_failed"})
+                lexicon.erase(key);
+            lexicon["ready"]=false;
+            lexicon["running"]=false;
+        }
+        lexicon["write_failed"]=impl.writeFailed;
+        lexicon["pending_keys"]=impl.pendingWords.size();
+        lexicon["words"]=impl.words.size();
+        return {{"version",1},{"user_lexicon",lexicon},{"model_ready",impl.modelReady},{"traditional_backend",impl.traditional ? "libime" : "tsv"},
             {"sessions",impl.states.size()},{"dictionary_ready",bool(impl.dictionary)},
             {"model_error",impl.modelError},{"dictionary_error",impl.dictionaryError},
             {"language_model_ready",bool(impl.languageModel || impl.traditional)},{"language_model_error",impl.languageModelError},

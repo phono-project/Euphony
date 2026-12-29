@@ -59,7 +59,8 @@ def main():
     created = []
     snapshots = {}
     for name, content in (("config.json", '{"model_enabled":false,"page_size":7}'),
-                          ("learning.json", '{"installer_test":"retained"}')):
+                          ("learning.json", '{"installer_test":"retained"}'),
+                          ("user.sqlite3", "retained user data")):
         path = profile / name
         if not path.exists():
             path.write_text(content, encoding="utf-8")

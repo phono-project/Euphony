@@ -1,4 +1,5 @@
 #include "engine/engine.h"
+#include "engine/lexicon.h"
 #include "engine/dictionary.h"
 #include "engine/language_model.h"
 #include "engine/presentation.h"
@@ -21,6 +22,30 @@
 using namespace euphony;
 using json = nlohmann::json;
 void check(bool condition,const char* message) { if (!condition) throw std::runtime_error(message); }
+static void seedLegacy(const std::filesystem::path& dir,const Dictionary& dictionary) {
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir/"learning.json") << json{{"schema_version","1.0"},{"selections",dictionary.selections()}};
+}
+static Frequencies stored(const std::filesystem::path& dir) {
+    Lexicon store;
+    auto words=store.open(dir);
+    check(store.status().value("available",false),"could not read the closed user database");
+    return words;
+}
+static void restore(Dictionary& dictionary,const std::filesystem::path& dir) {
+    for (const auto& [key,count]:stored(dir)) {
+        auto split=key.find('\t');
+        dictionary.setFrequency(key.substr(0,split),key.substr(split+1),count);
+    }
+}
+static void put(const std::filesystem::path& dir,const std::string& py,const std::string& word) {
+    Lexicon store;
+    store.open(dir);
+    check(store.change(py,word,1),"seed user database");
+}
+static json lexiconStatus(Engine& engine) {
+    return engine.handle({{"op","status"}}).at("user_lexicon");
+}
 size_t referenceDistance(const std::string& a,const std::string& b) {
     std::vector<std::vector<size_t>> d(a.size()+1,std::vector<size_t>(b.size()+1));
     for(size_t i=0;i<=a.size();++i)d[i][0]=i;
@@ -196,11 +221,80 @@ static void brokerEngineTests(const std::filesystem::path& temp) {
     check(cancelled==2 && loads==2 && answer["candidates"][0]["text"]=="新模型","only new model can publish");
     pending.request("close");
 }
+static void dynamicTests(const std::filesystem::path& temp,const char* model) {
+    const std::filesystem::path data=EUPHONY_TEST_DATA_DIR;
+    const auto profile=temp/"dynamic";
+    std::filesystem::create_directories(profile);
+    json entries={{"zhe'jiang'da'xue\t浙江大学",7},{"ni'hao\t你好",3},{"a'c'mi'lan\tAC米兰",9}};
+    // More than one encoding batch, including the entry deleted below.
+    const std::pair<const char*,const char*> alphabet[]={{"ni","你"},{"hao","好"},{"ma","吗"},{"ta","他"}};
+    for (int i=0;i<4096;++i) {
+        std::string py,word;
+        for (int j=0;j<6;++j) {
+            const auto& part=alphabet[(i>>(2*j))&3];
+            if (j) py+="'";
+            py+=part.first;
+            word+=part.second;
+        }
+        entries[py+"\t"+word]=1;
+    }
+    std::ofstream(profile/"learning.json")<<json{{"schema_version","1.0"},{"selections",entries}};
+    json config{{"dictionary_path",(data/"libime.tsv").string()},{"language_model_path",(data/"zh_CN.lm").string()},
+        {"user_directory",profile.string()},{"model_enabled",true},{"model_directory",model},{"pause_user_encoding",true}};
+    {
+        Engine engine(config);
+        Client client{engine,"encoding"};
+        auto apply=[&](json patch) {
+            auto next=config; next.merge_patch(patch);
+            auto change=Engine::prepare(config,next);
+            engine.apply(*change,[&]{config=next;});
+        };
+        auto until=[&](auto condition) {
+            for (int i=0;i<6000;++i) {
+                auto status=engine.handle({{"op","status"}});
+                if (condition(status.at("user_lexicon"))) return;
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            throw std::runtime_error("encoding state timeout: "+lexiconStatus(engine).dump());
+        };
+        until([](const json& s){return s.value("pending",0)==4099;});
+        apply({{"pause_user_encoding",false}});
+        until([](const json& s){return s.value("running",false) && s["pending"]>0;});
+        const auto list=client.type("nihao");
+        client.request("key","Highlight",{{"index",row(list,"你好")},{"candidate_generation",list["candidate_generation"]}});
+        client.request("key","Delete");
+        client.request("reset");
+        client.type("ni");
+        check(client.request("key","Space")["commit"]=="你","add word during encoding");
+        apply({{"model_directory",temp.string()}});
+        until([&](const json& s){
+            check(!s.at("running").get<bool>() && !s.at("ready").get<bool>() && !s.contains("encoding_id"),
+                "an offline model must not expose the previous binding");
+            return s["pending_keys"]==0 && engine.handle({{"op","status"}})["model_error"]!="";
+        });
+        apply({{"model_directory",model},{"user_word_mode","model"}});
+        until([](const json& s){return s.value("ready",false) && s["pending"]==0;});
+        check(lexiconStatus(engine)["unsupported"]>=1,"mixed text remains in storage without model codes");
+        client.request("reset");
+        const auto prediction=waitForModel(client,client.type("zjdx"));
+        const auto& top=prediction["candidates"][0];
+        check(top["model"]==true && top["user"]==false && top["commit"]=="浙江大学",
+              "dynamic index alone changes real model prediction");
+        client.request("reset");
+        apply({{"user_word_mode","rules"}});
+        const auto mixed=client.type("acmilan");
+        check(mixed["candidates"][row(mixed,"AC米兰")]["user"]==true,"mixed user word remains available by rule");
+    }
+    const auto words=stored(profile);
+    check(!words.contains("ni'hao\t你好") && words.at("ni\t你")==1 && words.at("zhe'jiang'da'xue\t浙江大学")==7,
+        "encoding and model switch must preserve concurrent edits");
+}
 static void packageTests(const std::filesystem::path& temp) {
     const auto model = std::getenv("PHONO_TEST_MODEL_DIR");
     const auto base = std::getenv("PHONO_TEST_DICTIONARY_DIR");
     if (!model && !base && !std::getenv("PHONO_REQUIRE_TEST_MODEL")) return;
     check(model && *model && base && *base, "Both the release model and base dictionary are required");
+    dynamicTests(temp,model);
     const std::filesystem::path data=EUPHONY_TEST_DATA_DIR;
     json config{{"dictionary_path",(data/"libime.tsv").string()}, {"language_model_path",(data/"zh_CN.lm").string()},
         {"learning",false},{"model_enabled",true},{"model_directory",model},{"input_mode","pinyin"},
@@ -268,7 +362,81 @@ static void packageTests(const std::filesystem::path& temp) {
     check(predict("").empty() && status()["model_ready"]==false,"disable releases active model");
     std::cout << "RVQ96 package inference and dictionary hot reload passed\n";
 }
-int main() {
+// Invoked by lexicon_storage.py with a fresh profile. SQLite fault injection
+// and model metadata fixtures are installed only while the broker is closed.
+static void storageTest(std::string mode) {
+    const std::filesystem::path data=EUPHONY_TEST_DATA_DIR;
+    const auto directory=std::getenv("EUPHONY_TEST_PROFILE");
+    check(directory && *directory,"isolated test profile required");
+    json config{{"dictionary_path",(data/"libime.tsv").string()}, {"language_model_path",(data/"zh_CN.lm").string()},
+        {"user_directory",directory},{"model_enabled",false},{"input_mode","pinyin"}};
+    if (mode=="--migrate") {
+        config["model_directory"]=std::getenv("PHONO_TEST_MODEL_DIR");
+        config["model_enabled"]=true;
+        config["pause_user_encoding"]=true;
+    }
+    Engine engine(config);
+    if (mode=="--broken") {
+        check(!lexiconStatus(engine).at("available").get<bool>(),"invalid JSON must block migration");
+        return;
+    }
+    if (mode=="--empty") {
+        check(lexiconStatus(engine).at("words")==0,"empty database must not reimport deleted words");
+        return;
+    }
+    Client client{engine,"storage"};
+    auto apply=[&](json patch) {
+        auto next=config; next.merge_patch(patch);
+        auto change=Engine::prepare(config,next);
+        engine.apply(*change,[&]{config=next;});
+    };
+    auto until=[&](auto condition) {
+        for (int i=0;i<3000;++i) {
+            const auto state=lexiconStatus(engine);
+            if (condition(state)) return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        throw std::runtime_error("user dictionary timeout: "+lexiconStatus(engine).dump());
+    };
+    if (mode=="--migrate") {
+        until([](const json& s){return s.value("pending",0)>0 && s.value("encoding_id","")!="previous-model";});
+        check(lexiconStatus(engine)["encoded"]==0,"incompatible codes must not be reused");
+        apply({{"pause_user_encoding",false}});
+        until([](const json& s){return s.value("ready",false) && s["pending"]==0;});
+        check(lexiconStatus(engine)["encoded"]==2,"migrated words reencoded");
+        apply({{"user_word_mode","rules"}});
+        const auto rules=lexiconStatus(engine);
+        check(rules.at("ready")==false && !rules.contains("encoding_id") && !rules.contains("encoded"),
+            "rules mode must hide the previous model's encoding progress");
+        until([&](const json&){return engine.handle({{"op","status"}})["model_ready"]==true;});
+        apply({{"user_word_mode","hybrid"},{"pause_user_encoding",true}});
+        until([](const json& s){return s.value("ready",false);});
+        check(lexiconStatus(engine)["encoded"]==2,"compatible codes survive rebind");
+        return;
+    }
+    auto select=[&](std::string key) {
+        const auto result=client.type("nihao");
+        const auto index=row(result,"你好");
+        check(result["candidates"][index]["user"]==true,"user word expected");
+        client.request("key","Highlight",{{"candidate_generation",result["candidate_generation"]},{"index",index}});
+        client.request("key",key);
+    };
+    if (mode=="--seed") {
+        const auto imported=lexiconStatus(engine);
+        check(imported.at("words")==1 && imported.at("skipped")==2,"preserve valid rows and report invalid ones");
+        return;
+    }
+    if (mode=="--confirmed" || mode=="--overwrite") select("Space");
+    select("Delete");
+    apply({{"input_mode","shuangpin"},{"shuangpin_scheme","xiaohe"}});
+    if (mode=="--overwrite") return; // stop() must drain even the last deletion.
+    until([](const json& s){return s["pending_keys"]==0;});
+    check(lexiconStatus(engine)["write_failed"]==true,"write failure reported");
+    client.request("reset");
+    const auto restored=client.type("nihc");
+    check(restored["candidates"][row(restored,"你好")]["user"]==true,"rollback restores active libime index");
+}
+int main(int argc,char** argv) {
 #ifdef _WIN32
     const auto pid = GetCurrentProcessId();
 #else
@@ -276,6 +444,7 @@ int main() {
 #endif
     auto temp = std::filesystem::temp_directory_path() / ("euphony-engine-test-"+std::to_string(pid));
     try {
+        if (argc==2) { storageTest(argv[1]); return 0; }
         std::filesystem::create_directories(temp);
         auto fixture = temp / "dictionary.tsv";
         { std::ofstream out(fixture); out << "你\tni\t-0.1\n尼\tni\t-1\n倪\tni\t-2\n好\thao\t0\n"
@@ -389,11 +558,8 @@ int main() {
             a.type("ni");
             a.request("key","Space",{{"sensitive",true}});
         }
-        check(std::filesystem::exists(temp/"learning.json"),"learning file is written");
-        std::ifstream learningStream(temp/"learning.json");
-        auto learning=json::parse(learningStream);
-        learningStream.close();
-        check(learning["selections"]["ni\t你"].get<int>()==1,"sensitive or undone partial selection does not learn");
+        check(std::filesystem::exists(temp/"user.sqlite3"),"learning file is written");
+        check(stored(temp)["ni\t你"]==1,"sensitive or undone partial selection does not learn");
         {
             auto punctuationConfig=config; punctuationConfig["learning"]=false;
             punctuationConfig["user_directory"]=(temp/"punctuation").string();
@@ -402,10 +568,7 @@ int main() {
             check(client.request("key","\\")["commit"]=="你、","Backslash confirms composition and inserts enumeration comma");
         }
         {
-            Dictionary persisted(fixture);
-            persisted.loadLearning(temp/"learning.json");
-            persisted.learn("ni'hao'ma","你好吗");
-            persisted.saveLearning(temp/"learning.json");
+            put(temp,"ni'hao'ma","你好吗");
             auto disabledConfig=config;disabledConfig["learning"]=false;
             {
                 Engine disabled(disabledConfig);Client client{disabled,"learning-off"};
@@ -413,9 +576,7 @@ int main() {
                 check(phrase["candidates"][0]["text"]=="你好吗","learning off preserves existing user phrases");
                 check(client.request("key","Space")["commit"]=="你好吗","existing learned phrase remains selectable");
             }
-            std::ifstream preservedStream(temp/"learning.json");
-            auto preserved=json::parse(preservedStream);
-            check(preserved["selections"]["ni'hao'ma\t你好吗"]==1,"learning off does not record a new selection");
+            check(stored(temp)["ni'hao'ma\t你好吗"]==1,"learning off does not record a new selection");
         }
         for (bool full : {false,true}) for (bool digits : {false,true}) for (bool symbols : {false,true}) for (bool chinese : {false,true}) {
             auto settings=config; settings["full_width"]=full; settings["full_width_digits"]=digits;
@@ -575,7 +736,7 @@ int main() {
                 check(answer["user_candidate_color"]=="#CC2233","configured memory color reaches frontend");
                 client.request("key","Space");
             }
-            Dictionary restored(fixture);restored.loadLearning(directory/"learning.json");
+            Dictionary restored(fixture);restore(restored,directory);
             check(restored.frequency("ni'hao'ma","倪好嘛")==2,"whole phrase count persists");
             memoryConfig["model_enabled"]=true;memoryConfig["model_directory"]=temp.string();
             {
@@ -591,17 +752,17 @@ int main() {
                 check(answer["preedit"]=="nihaoma" && answer["commit"]=="","forget preserves input");
                 for(const auto& c:answer["candidates"])check(c["user"]==false,"forget immediately removes memory priority");
             }
-            Dictionary forgotten(fixture);forgotten.loadLearning(directory/"learning.json");
+            Dictionary forgotten(fixture);restore(forgotten,directory);
             check(forgotten.frequency("ni'hao'ma","倪好嘛")==0,"forgotten phrase stays forgotten after restart");
             auto pairConfig=memoryConfig;pairConfig["model_enabled"]=false;pairConfig["input_mode"]="shuangpin";pairConfig["shuangpin_scheme"]="xiaohe";
-            restored.saveLearning(directory/"learning.json");
-            Dictionary afterStaleSave(fixture);afterStaleSave.loadLearning(directory/"learning.json");
-            check(afterStaleSave.frequency("ni'hao'ma","倪好嘛")==0,"stale engine save does not resurrect deletion");
-            forgotten.learn("ni'hao'ma","倪好嘛");forgotten.saveLearning(directory/"learning.json");
+            check(!stored(directory).contains("ni'hao'ma\t倪好嘛"),"empty database remains authoritative");
+            put(directory,"ni'hao'ma","倪好嘛");
+            {
             Engine pairs(pairConfig);Client pair{pairs,"memory-pairs"};auto answer=pair.type("nihcma");
             check(answer["candidates"][0]["text"]=="倪好嘛" && answer["candidates"][0]["user"]==true,"shuangpin reuses canonical phrase");
             pair.request("key","Delete");
-            Dictionary deletedAgain(fixture);deletedAgain.loadLearning(directory/"learning.json");
+            }
+            Dictionary deletedAgain(fixture);restore(deletedAgain,directory);
             check(deletedAgain.frequency("ni'hao'ma","倪好嘛")==0,"shuangpin deletion persists");
         }
         for (bool early : {false, true}) {
@@ -610,6 +771,7 @@ int main() {
             settings["user_directory"] = directory.string();
             settings["model_enabled"] = true;
             settings["model_directory"] = temp.string();
+            {
             Engine engine(settings, [early](const Request& request) {
                 Result result;
                 result.ready = true;
@@ -639,15 +801,16 @@ int main() {
             waitForModel();
             check(answer["candidates"][0]["model"] == true, "split suffix comes from the model");
             check(client.request("key","Space")["commit"] == "倪豪马", "split model result commits once");
-            Dictionary restored(fixture);
-            restored.loadLearning(directory/"learning.json");
-            check(restored.frequency("ni'hao'ma","倪豪马") == (early ? 0u : 1u), "model suffix respects all earlier selections");
-            check(restored.frequency("hao'ma","豪马") == 0, "model suffix is not learned separately");
             if (!early) {
                 answer = client.type("nihaoma");
                 check(answer["candidates"][0]["user"] == true && answer["candidates"][0]["text"] == "倪豪马",
                     "model-assisted phrase is recalled as a user word");
             }
+            }
+            Dictionary restored(fixture);
+            restore(restored,directory);
+            check(restored.frequency("ni'hao'ma","倪豪马") == (early ? 0u : 1u), "model suffix respects all earlier selections");
+            check(restored.frequency("hao'ma","豪马") == 0,"model suffix is not learned separately");
         }
         for(const auto& interaction:std::vector<std::string>{"Select","Space","Highlight"}) {
             auto raceConfig=config;raceConfig["model_enabled"]=true;
@@ -682,9 +845,7 @@ int main() {
                 selected=client.request("key","Select",{{"index",1},{"candidate_generation",displayedToken}});
             }
             check(selected["commit"]==(interaction=="Space"?"你":"尼"),"an old displayed token selects its original candidate after a same-input model poll");
-            Dictionary remembered(fixture);
-            remembered.loadLearning(directory/"learning.json");
-            check(remembered.frequency("ni",selected["commit"].get<std::string>())==0,
+            check(lexiconStatus(engine)["words"]==0,
                 "choosing a displayed list from before inference completes does not learn");
             auto next=client.type("ni");
             check(next["candidate_generation"].get<uint64_t>()>newerToken.get<uint64_t>(),"restoring a displayed token never reuses future candidate token IDs");
@@ -723,19 +884,16 @@ int main() {
             const auto sentence=client.request("key","Space")["commit"].get<std::string>();
             check(sentence.starts_with("你") && sentence.size()>std::string_view("你").size(),"early split still commits the full sentence");
             {
-                std::ifstream saved(directory/"learning.json");
-                check(!saved || json::parse(saved).at("selections").empty(),
+                check(lexiconStatus(engine)["words"]==0,
                     "a sentence with an early selected segment is not learned after later inference completes");
             }
-            Dictionary remembered(fixture);
             answer=client.type("hao");
             for (int i=0;i<1000 && answer["pending"].get<bool>();++i) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 answer=client.request("poll");
             }
             check(answer["pending"]==false && client.request("key","Space")["commit"]=="好","a completed dictionary list still commits normally");
-            remembered.loadLearning(directory/"learning.json");
-            check(remembered.frequency("hao","好")==1,"dictionary selections after inference finishes still learn");
+            check(lexiconStatus(engine)["words"]==1,"dictionary selections after inference finishes still learn");
         }
         {
             Dictionary combined(fixture);
@@ -778,7 +936,7 @@ int main() {
         }
         for (const auto& mode : {"pinyin", "shuangpin"}) for (bool enabled : {false,true}) for (bool first : {false,true}) {
             const auto directory=temp/(std::string("user-options-")+mode+(enabled?"-on":"-off")+(first?"-first":"-after"));
-            Dictionary personal(fixture);personal.learn("ni'hao'ma","倪好嘛");personal.saveLearning(directory/"learning.json");
+            Dictionary personal(fixture);personal.learn("ni'hao'ma","倪好嘛");seedLegacy(directory,personal);
             auto settings=config;settings["user_directory"]=directory.string();settings["input_mode"]=mode;
             settings["user_words_enabled"]=enabled;settings["user_words_first"]=first;settings["learning"]=false;
             settings["model_enabled"]=true;settings["model_directory"]=temp.string();
@@ -801,13 +959,13 @@ int main() {
                     for (const auto& c:answer["candidates"])check(c["user"]==false,"deleted word no longer carries user identity");
                 } else for (const auto& c:answer["candidates"])check(c["user"]==false,"disabled memories do not mark native candidates as user words");
             }
-            Dictionary restored(fixture);restored.loadLearning(directory/"learning.json");
+            Dictionary restored(fixture);restore(restored,directory);
             check(restored.frequency("ni'hao'ma","倪好嘛")==uint32_t(enabled?0:1),"disabling user words retains memory and explicit deletion persists with learning off");
             if (!enabled) check(restored.lookup("nihaoma")[0].text=="倪好嘛","retained memories work when enabled again");
         }
         for (const auto& mode : {"pinyin", "shuangpin"}) for (bool exactOnly : {false,true}) {
             const auto directory=temp/(std::string("exact-memory-")+mode+(exactOnly?"-on":"-off"));
-            Dictionary personal(fixture);personal.learn("ni'hao","倪好");personal.saveLearning(directory/"learning.json");
+            Dictionary personal(fixture);personal.learn("ni'hao","倪好");seedLegacy(directory,personal);
             auto settings=config;settings["user_directory"]=directory.string();settings["input_mode"]=mode;
             settings["user_words_exact_only"]=exactOnly;
             settings["model_enabled"]=true;settings["model_directory"]=temp.string();
@@ -828,7 +986,7 @@ int main() {
         }
         for (const auto& mode : {"pinyin", "shuangpin"}) {
             const auto directory=temp/(std::string("single-memory-")+mode);
-            Dictionary personal(fixture);personal.learn("ni","倪");personal.saveLearning(directory/"learning.json");
+            Dictionary personal(fixture);personal.learn("ni","倪");seedLegacy(directory,personal);
             auto settings=config;settings["user_directory"]=directory.string();settings["input_mode"]=mode;
             settings["user_words_exact_only"]=false;
             settings["model_enabled"]=true;settings["model_directory"]=temp.string();
@@ -848,17 +1006,10 @@ int main() {
             check(personal.lookup("nihaoma")[0].text!="倪","single-character memory does not lead for longer input");
             personal.learn("ni'hao'ma","你好吗");
             check(personal.lookup("nihaoma")[0].text=="你好吗","new explicit dictionary phrase is reusable");
-            auto personalFile=temp/"personal.json";
-            personal.saveLearning(personalFile);
-            Dictionary restored(fixture);restored.loadLearning(personalFile);
-            check(restored.lookup("nihaoma")[0].text=="你好吗","learned phrases survive restart");
-            Dictionary older(fixture),newer(fixture);
-            older.loadLearning(personalFile);newer.loadLearning(personalFile);
-            older.learn("ni","你");newer.learn("ni","你");
-            older.saveLearning(personalFile);newer.saveLearning(personalFile);older.saveLearning(personalFile);
-            std::ifstream mergedStream(personalFile);
-            auto merged=json::parse(mergedStream);
-            check(merged["selections"]["ni\t你"]==2,"retained engines preserve both learning increments");
+            auto profile=temp/"personal";
+            seedLegacy(profile,personal);
+            Dictionary restored(fixture);restore(restored,profile);
+            check(restored.lookup("nihaoma")[0].text=="你好吗","learned phrases survive migration");
         }
         for (const auto& example : std::vector<std::pair<std::string,std::string>>{
             {"ziranma","nihkma"},{"ms","nihkma"},{"ziguang","nihqma"},{"abc","nihkma"},
@@ -975,7 +1126,7 @@ int main() {
                     "a shorter word at the same distance is excluded");
             }
             auto directory=temp/"english-learning";std::filesystem::create_directories(directory);
-            Dictionary personal(fixture);personal.learn("ni'hao","倪好");personal.saveLearning(directory/"learning.json");
+            Dictionary personal(fixture);personal.learn("ni'hao","倪好");seedLegacy(directory,personal);
             auto wait=[](Client& client,json answer) {
                 for(int i=0;i<1000 && answer["pending"].get<bool>();++i) {std::this_thread::sleep_for(std::chrono::milliseconds(1));answer=client.request("poll");}
                 check(!answer["pending"].get<bool>(),"English ranking inference completed");return answer;
@@ -999,6 +1150,7 @@ int main() {
             }
             auto settings=config;settings["model_enabled"]=true;settings["model_directory"]=temp.string();settings["user_directory"]=directory.string();settings["learning"]=false;
             settings["english_dictionary_path"]=englishFile.string();settings["english_min_letters"]=5;
+            {
             Engine engine(settings,[](const Request&){Result result;result.ready=true;result.candidates={"倪好","nihao"};return result;});
             Client client{engine,"provenance"};auto answer=wait(client,client.type("niha"));
             for(const auto& candidate:answer["candidates"])check(candidate["english"]==false,"English minimum length is configurable");
@@ -1007,17 +1159,17 @@ int main() {
             check(answer["candidates"][1]["text"]=="nihao" && answer["candidates"][1]["model"]==true && answer["candidates"][1]["english"]==false,"model wins duplicate English provenance");
             auto removed=wait(client,client.request("key","Delete",{{"candidate_generation",answer["candidate_generation"]}}));
             check(removed["candidates"][row(removed,"倪好")]["model"]==true,"Delete keeps the overlapping model candidate");
-            Dictionary deleted(fixture);
-            deleted.loadLearning(directory/"learning.json");
-            check(!deleted.frequency("ni'hao","倪好"),"Delete removes the underlying user entry");
-            deleted.learn("ni'hao","倪好");
-            deleted.saveLearning(directory/"learning.json");
+            }
+            check(!stored(directory).contains("ni'hao\t倪好"),"Delete removes the underlying user entry");
+            put(directory,"ni'hao","倪好");
+            {
             settings["candidate_source_priority"]={"english","user","model"};
             Engine custom(settings,[](const Request&){Result result;result.ready=true;result.candidates={"倪好","nihao"};return result;});
             Client customClient{custom,"custom-priority"};auto customAnswer=wait(customClient,customClient.type("nihao"));
             check(customAnswer["candidates"][0]["user"]==true && customAnswer["candidates"][1]["english"]==true,"hidden source priority controls duplicate provenance");
+            }
             settings["model_enabled"]=false;settings["input_mode"]="shuangpin";settings["english_min_letters"]=4;
-            Engine pairs(settings);Client pair{pairs,"english-pairs"};answer=pair.type("nihc");
+            Engine pairs(settings);Client pair{pairs,"english-pairs"};auto answer=pair.type("nihc");
             check(answer["candidates"][0]["text"]=="倪好" && answer["candidates"][1]["text"]=="nihc","shuangpin English matches original letters");
         }
         auto presentation=presentCandidate("你好",{{2,3,1,"!"}},InvalidInputPolicy::Delete);

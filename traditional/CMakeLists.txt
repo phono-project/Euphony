@@ -117,5 +117,8 @@ if(NOT WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../src/engine/engine.cpp")
     target_link_libraries(engine_tests PRIVATE portable_engine)
     target_compile_definitions(engine_tests PRIVATE EUPHONY_TEST_DATA_DIR="${CMAKE_CURRENT_BINARY_DIR}/data")
     add_test(NAME engine COMMAND engine_tests)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME lexicon_storage COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../tests/lexicon_storage.py" $<TARGET_FILE:engine_tests>)
     set_tests_properties(engine PROPERTIES TIMEOUT 120)
 endif()

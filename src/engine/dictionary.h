@@ -36,7 +36,7 @@ public:
     void loadReadings(const std::filesystem::path& source);
     std::vector<DictionaryCandidate> rules(std::string_view raw) const { return matches(raw,true,64); }
     const auto& selections() const { return learned_; }
-    void copyLearning(const Dictionary& previous);
+    void setFrequency(std::string_view pinyin, std::string_view text, uint32_t count);
     void setLanguageModel(std::shared_ptr<const LanguageModel> model) { languageModel_ = std::move(model); }
     void setUserWordsExactOnly(bool value) { userWordsExactOnly_ = value; }
     void setUserWordsEnabled(bool value) { userWordsEnabled_ = value; }
@@ -46,9 +46,6 @@ public:
     void learn(std::string_view pinyin, std::string_view text);
     uint32_t frequency(std::string_view pinyin, std::string_view text) const;
     uint32_t priority(const DictionaryCandidate& candidate) const;
-    void forget(std::string_view pinyin, std::string_view text);
-    void loadLearning(const std::filesystem::path& file);
-    void saveLearning(const std::filesystem::path& file) const;
 private:
     struct Entry { std::string text, pinyin; double weight; bool userOnly = false; };
     struct Node { std::unordered_map<char, uint32_t> next; std::vector<uint32_t> entries; };
@@ -62,7 +59,6 @@ private:
     std::vector<Node> full_{1}, initials_{1};
     std::unordered_set<std::string> syllables_;
     std::unordered_map<std::string, uint32_t> learned_;
-    mutable std::unordered_map<std::string, uint32_t> saved_;
     std::shared_ptr<const LanguageModel> languageModel_;
     bool userWordsExactOnly_ = true;
     bool userWordsEnabled_ = true;

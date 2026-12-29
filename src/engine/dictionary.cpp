@@ -1,5 +1,4 @@
 #include "dictionary.h"
-#include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -8,11 +7,6 @@
 #include <sstream>
 #include <stdexcept>
 #include <unordered_set>
-#include <mutex>
-#ifdef _WIN32
-#include <windows.h>
-#endif
-
 namespace euphony {
 namespace {
 // Exact for pivots; a diagonal band and row cutoff suffice for membership tests.
@@ -193,14 +187,6 @@ void Dictionary::loadReadings(const std::filesystem::path& source) {
         entry.userOnly = true;
         insert(initials_,entry.pinyin.substr(0,1),static_cast<uint32_t>(entries_.size()));
         entries_.push_back(std::move(entry));
-    }
-}
-void Dictionary::copyLearning(const Dictionary& previous) {
-    learned_ = previous.learned_;
-    saved_ = previous.saved_;
-    for (const auto& [key,count] : learned_) {
-        const auto split = key.find('\t');
-        if (count && split!=key.npos) addLearnedEntry(key.substr(0,split),key.substr(split+1));
     }
 }
 std::string Dictionary::modelReading(const std::vector<std::string>& segments, std::string_view text) const {
@@ -490,8 +476,10 @@ uint32_t Dictionary::priority(const DictionaryCandidate& candidate) const {
     if (!candidate.complete && utf8Tail(candidate.text,1) == candidate.text) return 0;
     return frequency(candidate.pinyin,candidate.text);
 }
-void Dictionary::forget(std::string_view pinyin, std::string_view text) {
-    learned_.erase(std::string(pinyin) + "\t" + std::string(text));
+void Dictionary::setFrequency(std::string_view pinyin, std::string_view text, uint32_t count) {
+    auto key=std::string(pinyin)+"\t"+std::string(text);
+    if (!count) learned_.erase(key);
+    else if (learned_.insert_or_assign(key,count).second) addLearnedEntry(pinyin,text);
 }
 void Dictionary::addLearnedEntry(std::string_view pinyin,std::string_view text) {
     if (text.empty() || pinyin.empty()) return;
@@ -514,54 +502,4 @@ void Dictionary::addLearnedEntry(std::string_view pinyin,std::string_view text) 
     entries_.push_back({std::string(text),std::string(pinyin),0.0,true});
     insert(full_,flat,id);insert(initials_,initials,id);
 }
-void Dictionary::loadLearning(const std::filesystem::path& file) {
-    std::ifstream in(file);
-    if (!in) return;
-    try {
-        learned_ = nlohmann::json::parse(in).at("selections").get<decltype(learned_)>(); saved_ = learned_;
-        for(const auto& [key,count]:learned_) {
-            (void)count;
-            const auto separator=key.find('\t');
-            if(separator!=std::string::npos)addLearnedEntry(std::string_view(key).substr(0,separator),std::string_view(key).substr(separator+1));
-        }
-    }
-    catch (const nlohmann::json::exception&) { learned_.clear(); }
-}
-void Dictionary::saveLearning(const std::filesystem::path& file) const {
-    if (file.empty()) return;
-    static std::mutex persistenceMutex;
-    std::lock_guard lock(persistenceMutex);
-    std::filesystem::create_directories(file.parent_path());
-    auto temporary = file; temporary += ".tmp";
-    std::unordered_map<std::string, uint32_t> merged;
-    // Merge only local deltas so an unchanged snapshot cannot resurrect a deletion.
-    try {
-        std::ifstream existing(file);
-        if (existing) {
-            auto stored = nlohmann::json::parse(existing).at("selections").get<decltype(learned_)>();
-            merged = std::move(stored);
-        }
-    } catch (const nlohmann::json::exception&) { }
-    for (const auto& [key,count] : saved_)
-        if (!learned_.contains(key)) merged.erase(key);
-    for (const auto& [key,count] : learned_) {
-        const auto previous = saved_.find(key);
-        const auto baseline = previous == saved_.end() ? 0 : previous->second;
-        const auto delta = count > baseline ? count - baseline : 0;
-        if (!delta) continue;
-        merged[key] = static_cast<uint32_t>(std::min(uint64_t(100000),uint64_t(merged[key])+delta));
-    }
-    { std::ofstream out(temporary, std::ios::trunc); if (!out) return;
-      out << nlohmann::json{{"schema_version", "1.0"}, {"selections", merged}}.dump(2);
-      if (!out) return; }
-#ifdef _WIN32
-    if (!MoveFileExW(temporary.c_str(),file.c_str(),MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        const auto error=GetLastError(); DeleteFileW(temporary.c_str());
-        throw std::runtime_error("Cannot persist dictionary selections (Windows error "+std::to_string(error)+")");
-    }
-#else
-    std::filesystem::rename(temporary,file);
-#endif
-    saved_ = learned_;
-}
-}
+} // namespace euphony
