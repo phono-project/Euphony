@@ -1,4 +1,5 @@
 #include "engine/engine.h"
+#include "tsf/candidate_view.h"
 #include "common/candidate_colors.h"
 #include "engine/lexicon.h"
 #include "engine/dictionary.h"
@@ -97,6 +98,8 @@ static void brokerEngineTests(const std::filesystem::path& temp) {
     Client a{engine,"a"},b{engine,"b"};
     auto answer=a.type("ni");
     check(answer["candidate_source"]=="unigram" && answer["candidates"][0]["text"]=="你","single syllable route");
+    check(answer.at("anchor_candidates")==true && answer.at("candidate_wait_ms")==0,
+        "dictionary-only results appear immediately");
     const auto token=answer["candidate_generation"];
     apply({{"page_size",4},{"candidate_layout","horizontal"}});
     answer=a.request("poll");
@@ -211,10 +214,37 @@ static void brokerEngineTests(const std::filesystem::path& temp) {
     pending.type("n"); waitStart(1);
     pending.request("close");
     pending.type("n"); waitStart(2);
-    next=settings; next["theme"]="dark";
+    tsf::CandidateBuffer buffer;
+    auto provisional=pending.request("poll");
+    check(provisional.at("candidate_wait_ms")==80 && buffer.defer(provisional,100),
+        "ready model defers provisional rows by default");
+    check(buffer.defer(provisional,150) && !buffer.due(179) && buffer.due(180),
+        "polling cannot restart timeout");
+    auto latest=provisional;
+    latest["candidate_generation"]=provisional.at("candidate_generation").get<uint64_t>()+1;
+    latest["preedit"]="ni";
+    check(buffer.defer(latest,170) && buffer.due(180) && buffer.release()["preedit"]=="ni",
+        "continuous typing retains only latest rows within a bounded wait");
+    check(!buffer.defer(latest,181) && !buffer.waiting(),"same fallback never waits twice");
+    buffer.reset();
+    check(buffer.defer(latest,200) && !buffer.due(201),"next composition has its own timeout");
+    auto complete=latest;
+    complete["pending"]=false;
+    check(!buffer.defer(complete,205) && !buffer.waiting(),"model result replaces buffer immediately");
+    buffer.defer(latest,300);
+    buffer.reset();
+    check(!buffer.due(1000),"closed session cannot republish stale rows");
+    next=settings; next["wait_for_model"]=false;next["anchor_candidates"]=false;
+    auto display=Engine::prepare(settings,next);
+    async.apply(*display,[&]{settings=next;});
+    auto immediate=pending.request("poll");
+    check(!immediate.at("anchor_candidates").get<bool>() && !buffer.defer(immediate,1010),
+        "display switches apply without restarting the model");
+    next=settings; next["theme"]="dark"; next["wait_for_model"]=true; next["model_wait_timeout_ms"]=120;
     auto light=Engine::prepare(settings,next);
     async.apply(*light,[&]{settings=next;});
     check(loads==1 && cancelled==1 && pending.request("poll")["pending"]==true,"visual changes do not reload inference");
+    check(pending.request("poll").at("candidate_wait_ms")==120,"configured timeout reaches TSF");
     next["model_directory"]="second";
     auto heavy=Engine::prepare(settings,next);
     async.apply(*heavy,[&]{settings=next;});
@@ -942,6 +972,14 @@ int main(int argc,char** argv) {
             check(answer["pending"]==false && client.request("key","Space",{{"candidate_generation",answer["candidate_generation"]}})["commit"]=="好",
                 "a completed dictionary list still commits normally");
             check(lexiconStatus(engine)["words"]==1,"dictionary selections after inference finishes still learn");
+            auto current=waitForModel(client,client.type("hao"));
+            check(current["candidates"][0]["user"]==true,"pending keyboard fixture");
+            auto untouched=client.request("key","Delete",{{"unseen_candidates",true}});
+            check(lexiconStatus(engine)["words"]==1 && untouched["preedit"]=="hao","cannot delete an unseen match");
+            client.request("reset");
+            waitForModel(client,client.type("ni"));
+            check(client.request("key","1",{{"unseen_candidates",true}})["commit"]=="你" &&
+                lexiconStatus(engine)["words"]==1,"fast keyboard selection commits without learning an unseen row");
         }
         {
             Dictionary combined(fixture);

@@ -657,7 +657,7 @@ struct Engine::Impl : Resources {
         record(state,state.commitCursorBack == 1 && text.size() >= 3 ? text.substr(0,text.size()-3) : text);
         clear(state);
     }
-    bool select(const std::string& session, State& state, size_t index, std::string& output) {
+    bool select(const std::string& session, State& state, size_t index, std::string& output, bool unseen=false) {
         if (index >= state.candidates.size()) return false;
         const auto candidate = state.candidates[index];
         cancel(state);
@@ -669,7 +669,7 @@ struct Engine::Impl : Resources {
         }
         const auto consumed = std::min(candidate.consumed, state.raw.size());
         if (!consumed) return false;
-        state.selected.push_back({state.raw.substr(0, consumed),candidate.commit,candidate.pinyin,!state.awaitingModel});
+        state.selected.push_back({state.raw.substr(0, consumed),candidate.commit,candidate.pinyin,!state.awaitingModel && !unseen});
         state.raw.erase(0, consumed);
         if (!state.raw.empty() && state.raw.front() == '\'') {
             state.selected.back().source += '\''; state.raw.erase(0,1);
@@ -780,17 +780,20 @@ struct Engine::Impl : Resources {
             // Passing an ordinary application key invalidates local prediction.
             state.history.clear(); state.pendingPrefixes.clear(); return false;
         }
+        const bool unseen=request.value("unseen_candidates",false);
         if (key.size()==1 && key[0]>='0' && key[0]<='9' && !shift) {
             const auto slot = key[0]=='0' ? 9 : key[0]-'1';
-            return select(session,state,(state.selection/state.pageSize)*state.pageSize+slot,output);
+            return select(session,state,(state.selection/state.pageSize)*state.pageSize+slot,output,unseen);
         }
         if (key == "Space") {
-            if (!select(session,state,state.selection,output)) commit(state,output,state.selectedText()+state.raw);
+            if (!select(session,state,state.selection,output,unseen)) commit(state,output,state.selectedText()+state.raw);
             return true;
         }
         if (key == "Enter") { commit(state,output,state.selectedText()+state.raw); return true; }
         if (key == "Escape") { clear(state); return true; }
-        if (key == "Delete" && state.selection < state.candidates.size() && dictionary) {
+        // A retained popup may describe a different input. Delete may edit
+        // the preedit, but must never forget an unseen user record.
+        if (key == "Delete" && !unseen && state.selection < state.candidates.size() && dictionary) {
             const auto& displayed = state.candidates[state.selection];
             if (displayed.user) {
                 if (request.contains("candidate_generation") && request.at("candidate_generation").get<uint64_t>() != state.candidateGeneration) return false;
@@ -844,6 +847,9 @@ struct Engine::Impl : Resources {
             {"theme",config.value("theme","system")},
             {"show_preedit",config.value("show_preedit",false)},
             {"candidate_layout",state.layout},
+            {"anchor_candidates",config.value("anchor_candidates",true)},
+            {"candidate_wait_ms",state.pending && modelReady && config.value("wait_for_model",true)
+                ? config.value("model_wait_timeout_ms",80) : 0},
             {"generation",state.generation},{"candidate_generation",state.candidateGeneration},{"candidate_source",state.candidateSource},
             {"pending",state.pending},{"error",state.error}};
         for (auto color : candidateColors) {

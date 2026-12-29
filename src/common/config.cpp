@@ -33,6 +33,7 @@ nlohmann::json default_config() {
     nlohmann::json config={{"schema_version", 1}, {"model_directory", path_string(model)},
         {"dictionary_path", path_string(bin / L"data/libime.tsv")},
         {"english_dictionary_path", path_string(bin / L"data/english.tsv")}, {"english_min_letters",6}, {"english_max_distance",1},
+        {"anchor_candidates",true}, {"wait_for_model",true}, {"model_wait_timeout_ms",80},
         {"model_weight",100}, {"user_weight",40}, {"english_weight",20}, {"native_weight",0},
         {"language_model_path", path_string(bin / L"data/zh_CN.lm")},
         {"prefer_unigram_single_syllable", true}, {"model_in_split_mode", true}, {"user_words_exact_only", true}, {"user_words_enabled", true}, {"user_word_mode", "hybrid"}, {"pause_user_encoding",false},
@@ -58,12 +59,13 @@ void validate_config(const nlohmann::json& c) {
         if (value.find('\0') != std::string::npos || value.size() > 32767) throw std::runtime_error("Invalid path");
         if (!value.empty() && !std::filesystem::path(wide(value)).is_absolute()) throw std::runtime_error(std::string(key) + " must be absolute");
     }
-    for (const char* key : {"model_enabled", "model_in_split_mode", "use_surrounding", "learning", "chinese_punctuation", "full_width", "full_width_digits", "full_width_symbols", "prefer_unigram_single_syllable", "user_words_exact_only", "user_words_enabled", "pause_user_encoding", "show_preedit"})
+    for (const char* key : {"model_enabled", "model_in_split_mode", "use_surrounding", "learning", "chinese_punctuation", "full_width", "full_width_digits", "full_width_symbols", "prefer_unigram_single_syllable", "user_words_exact_only", "user_words_enabled", "pause_user_encoding", "show_preedit", "anchor_candidates", "wait_for_model"})
         if (!c.contains(key) || !c[key].is_boolean()) throw std::runtime_error(std::string(key) + " must be boolean");
     for (const auto* key:{"model_weight","user_weight","english_weight","native_weight"})
         integer(c,key,0,10000);
     integer(c, "english_min_letters", 1, 128);
     integer(c, "english_max_distance", 0, 128);
+    integer(c, "model_wait_timeout_ms", 10, 1000);
     integer(c, "page_size", 3, 10);
     integer(c, "history_characters", 0, 8192);
     integer(c, "context_slots", 1, 32);

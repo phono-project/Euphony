@@ -12,6 +12,8 @@ int main() {
         if (!invalid) throw std::runtime_error("Invalid UTF8 accepted");
         auto config = euphony::default_config();
         euphony::validate_config(config);
+        if (config["anchor_candidates"]!=true || config["wait_for_model"]!=true || config["model_wait_timeout_ms"]!=80)
+            throw std::runtime_error("Unexpected candidate display defaults");
         if (config["user_word_mode"]!="hybrid" || config["pause_user_encoding"]!=false)
             throw std::runtime_error("Unexpected user lexicon defaults");
         if (config.contains("core_library")) throw std::runtime_error("Core library must not be configurable");
@@ -25,6 +27,8 @@ int main() {
         if (config["user_words_exact_only"] != true) throw std::runtime_error("Exact-match user priority default is not enabled");
         if (config["user_words_enabled"] != true || config["user_weight"] != 40 || config["model_weight"] != 100) throw std::runtime_error("User-word defaults are not enabled");
         for (const auto& patch : {nlohmann::json{{"full_width_digits", "true"}}, nlohmann::json{{"full_width_symbols", 1}}, nlohmann::json{{"theme", "unknown"}}, nlohmann::json{{"show_preedit", "true"}}, nlohmann::json{{"dark_background_color", "gray"}}, nlohmann::json{{"page_size", 0}}, nlohmann::json{{"english_min_letters", 0}}, nlohmann::json{{"english_max_distance", -1}}, nlohmann::json{{"english_max_distance", 129}}, nlohmann::json{{"english_max_distance", 1.5}}, nlohmann::json{{"english_weight", 10001}}, nlohmann::json{{"english_dictionary_path", "relative.tsv"}}, nlohmann::json{{"native_weight",-1}}, nlohmann::json{{"context_slots", 33}},
+             nlohmann::json{{"anchor_candidates",1}}, nlohmann::json{{"wait_for_model","true"}},
+             nlohmann::json{{"model_wait_timeout_ms",9}}, nlohmann::json{{"model_wait_timeout_ms",1001}},
              nlohmann::json{{"user_word_mode","unknown"}}, nlohmann::json{{"pause_user_encoding","yes"}},
              nlohmann::json{{"input_mode", "unknown"}}, nlohmann::json{{"candidate_layout", "diagonal"}}, nlohmann::json{{"model_candidate_color", "#GG0000"}}, nlohmann::json{{"user_candidate_color", "red"}}, nlohmann::json{{"model_directory", "relative/path"}},
              nlohmann::json{{"language_model_path", "relative.lm"}}, nlohmann::json{{"prefer_unigram_single_syllable", "true"}}, nlohmann::json{{"user_words_exact_only", "true"}},
@@ -56,7 +60,7 @@ int main() {
         { std::ifstream original(test_profile / L"config.json"); std::string content; original >> content;
           if (content != "{broken") throw std::runtime_error("Recovery overwrote the damaged config"); }
         auto edited = recovered.prepare({{"english_max_distance", 0}, {"full_width_digits", true}, {"full_width_symbols", true}, {"dark_background_color", "#202020"}, {"theme", "dark"}, {"show_preedit", true}, {"page_size", 4}, {"candidate_layout", "horizontal"}, {"prefer_unigram_single_syllable", false},
-            {"user_words_exact_only", false}, {"user_words_enabled", false}, {"user_weight", 81}, {"model_user_candidate_color","#FFAABB"}, {"context", {{"max_context_length", 128}}}});
+            {"user_words_exact_only", false}, {"user_words_enabled", false}, {"anchor_candidates",false},{"wait_for_model",false},{"model_wait_timeout_ms",160},{"user_weight", 81}, {"model_user_candidate_color","#FFAABB"}, {"context", {{"max_context_length", 128}}}});
         edited["core_library"] = "C:/obsolete.dll";
         edited = recovered.prepare(edited);
         if (edited.contains("core_library")) throw std::runtime_error("Legacy core path was retained");
@@ -66,6 +70,8 @@ int main() {
         recovered.save(edited);
         euphony::ConfigStore restored;
         if (!restored.load_error().empty() || restored.get()["page_size"] != 4) throw std::runtime_error("Config save did not persist");
+        if (restored.get()["anchor_candidates"]!=false || restored.get()["wait_for_model"]!=false ||
+            restored.get()["model_wait_timeout_ms"]!=160) throw std::runtime_error("Candidate display preferences did not persist");
         if (restored.get()["prefer_unigram_single_syllable"] != false) throw std::runtime_error("Unigram preference did not persist");
         if (restored.get()["user_words_exact_only"] != false) throw std::runtime_error("User-word exact-match preference did not persist");
         if (restored.get()["user_words_enabled"] != false || restored.get()["user_weight"] != 81 || restored.get()["model_user_candidate_color"]!="#FFAABB") throw std::runtime_error("User-word enable and placement preferences did not persist");
