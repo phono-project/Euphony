@@ -91,6 +91,12 @@ Pinyin and seven Shuangpin schemes are supported: Xiaohe, Natural Code, Microsof
 
 The bundled English dictionary contains 370,105 words. Both the input and candidate words default to a minimum of 6 letters. The default maximum full-word Levenshtein distance is 1 (0 accepts exact words only). Exact words rank first, followed by frequency-ranked eligible words, with a pale yellow background. Its path, minimum length and maximum edit distance are under the default dictionary settings.
 
+### 候选窗 / Candidate window
+
+「候选窗固定在输入起点」和「等待模型结果再更新候选」默认开启。前者让候选窗跟随本次输入的起点，关闭后跟随光标。后者仅在模型就绪且正在推理时生效。默认等待 80 毫秒（可调范围 10–1000 毫秒），超时先显示当前词典候选。等待期间拼音照常更新，旧候选不可点击，快速按空格或数字键按当前输入选词，不计入学习。
+
+The popup follows the start of the composition by default. Turn off anchoring to follow the caret. When a ready model is computing, the candidate list waits up to 80 ms by default (adjustable from 10 to 1000 ms) before showing provisional results. This delay can be disabled. Preedit updates immediately. While waiting, old rows cannot be clicked. Space and number keys select from the current input without learning.
+
 ### 候选排序与配色 / Ranking and colors
 
 上屏文字和消耗的输入长度相同时，候选合并，各来源只计分一次。默认模型 100、用户词 40、英文 20、传统词典 0。在「候选排序权重」中可调整。平分时依次参考用户词频、模型、英文、非精确用户词和传统词典的内部顺序。升级时，原先开启的用户词前置和英文词前置分别转换为 140 和 120。

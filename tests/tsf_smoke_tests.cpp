@@ -357,7 +357,8 @@ void integration(ITfTextInputProcessorEx* service,ITfKeyEventSink* keys,ITfCandi
                 popup_original=reinterpret_cast<WNDPROC>(SetWindowLongPtrW(popup,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(observe_popup)));
                 try {
                     for (const auto* theme : {"light","dark"}) for (const auto* layout : {"vertical","horizontal"}) {
-                        broker.call({{"version",1},{"op","set_config"},{"config",{{"theme",theme},{"show_preedit",true},{"candidate_layout",layout},{"page_size",5},{"user_candidate_color","#FBE4EC"}}}});
+                        const bool anchored=std::string_view(theme)=="light";
+                        broker.call({{"version",1},{"op","set_config"},{"config",{{"anchor_candidates",anchored},{"theme",theme},{"show_preedit",true},{"candidate_layout",layout},{"page_size",5},{"user_candidate_color","#FBE4EC"}}}});
                         store->layout_state=1;
                         check(keys->OnKeyDown(context.Get(),'N',0,&eaten),"Popup composition start failed");
                         check(keys->OnKeyDown(context.Get(),'I',0,&eaten),"Popup composition key failed");
@@ -385,7 +386,15 @@ void integration(ITfTextInputProcessorEx* service,ITfKeyEventSink* keys,ITfCandi
                         GetWindowRect(popup,&after);
                         if (after.left!=before.left || after.top!=before.top) throw std::runtime_error("Missing layout moved popup after an incremental key");
                         store->publish_layout(0);
-                        pump_until([&] { RECT moved{}; GetWindowRect(popup,&moved); return moved.left>before.left; },5000,"Popup did not track its next valid caret position");
+                        if (anchored) {
+                            const auto until=GetTickCount64()+150;
+                            pump_until([&] { return GetTickCount64()>=until; },2000,"Anchor layout wait failed");
+                            GetWindowRect(popup,&after);
+                            if (after.left!=before.left || after.top!=before.top)
+                                throw std::runtime_error("Typing moved an anchored candidate window");
+                        } else {
+                            pump_until([&] { RECT moved{}; GetWindowRect(popup,&moved); return moved.left>before.left; },5000,"Popup did not track its next valid caret position");
+                        }
                         check(keys->OnKeyDown(context.Get(),VK_ESCAPE,0,&eaten),"Popup cleanup failed");
                         pump_until([&] { return store->text.empty() && !IsWindowVisible(popup); },5000,"Popup did not close on cancellation");
                         store->layout_state=0;

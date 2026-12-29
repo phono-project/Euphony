@@ -174,6 +174,18 @@
 <div class="row"><div class="row-label"><label for="dark_background_color">暗色背景颜色</label></div><input id="dark_background_color" data-key="dark_background_color" type="color" value="#282828"></div>
 <div class="row"><div class="row-label"><label for="dark_model_candidate_color">暗色模型词颜色</label></div><input id="dark_model_candidate_color" data-key="dark_model_candidate_color" type="color" value="#204532"></div>
 <div class="row"><div class="row-label"><label for="dark_user_candidate_color">暗色用户词颜色</label></div><input id="dark_user_candidate_color" data-key="dark_user_candidate_color" type="color" value="#442D50"></div>
+            <div class="row">
+              <div class="row-label"><label for="anchor-candidates">候选窗固定在输入起点</label><p>输入时跟随拼音串的起始位置。关闭后跟随当前光标。</p></div>
+              <label class="toggle"><input id="anchor-candidates" data-key="anchor_candidates" type="checkbox" checked><span></span></label>
+            </div>
+            <div class="row">
+              <div class="row-label"><label for="wait-for-model">等待模型结果再更新候选</label><p>模型就绪时暂缓刷新，减少候选跳动。拼音仍立即显示。</p></div>
+              <label class="toggle"><input id="wait-for-model" data-key="wait_for_model" type="checkbox" checked><span></span></label>
+            </div>
+            <div class="row">
+              <div class="row-label"><label for="model-wait-timeout-ms">最长等待时间（毫秒）</label><p>超时先显示现有候选，模型返回后再更新。可设为 10–1000 毫秒。</p></div>
+              <input id="model-wait-timeout-ms" data-key="model_wait_timeout_ms" type="number" min="10" max="1000" step="1" value="80" required>
+            </div>
             <div class="row"><div class="row-label"><label for="show-preedit">显示预编辑框</label><p>在候选窗上方显示正在输入的拼音。</p></div><label class="toggle"><input id="show-preedit" data-key="show_preedit" type="checkbox"><span></span></label></div>
             <div class="row">
               <div class="row-label"><label for="model-candidate-color">亮色模型候选颜色</label><p>模型候选使用此背景色，默认淡绿色。</p></div>
@@ -370,6 +382,7 @@
     const defaults = {
       model_directory:'', dictionary_path:'', language_model_path:'data/zh_CN.lm', input_mode:'pinyin',
       theme:'system', background_color:'#FAFBFF', dark_background_color:'#282828', dark_model_candidate_color:'#204532', dark_user_candidate_color:'#442D50', show_preedit:false, shuangpin_scheme:'xiaohe', page_size:5, candidate_layout:'vertical', model_candidate_color:'#DFF2E5', user_candidate_color:'#FBE4EC', model_enabled:true, use_surrounding:true,
+      anchor_candidates:true, wait_for_model:true, model_wait_timeout_ms:80,
       model_in_split_mode:true, prefer_unigram_single_syllable:true, user_words_exact_only:true, user_words_enabled:true, user_word_mode:"hybrid", pause_user_encoding:false, model_weight:100, user_weight:40, english_weight:20, native_weight:0, english_min_letters:6, english_max_distance:1, english_dictionary_path:'', english_candidate_color:'#FFF2C6', dark_english_candidate_color:'#514627',
       model_user_candidate_color:'#FFA6CB',
       dark_model_user_candidate_color:'#77294F',

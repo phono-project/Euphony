@@ -37,9 +37,9 @@ The worker rebuilds the model when its directory, ordered dictionary list or tok
 
 ## 候选生成策略 / Candidate generation
 
-词典候选先返回，模型候选异步补充；用户开始浏览候选后，该轮列表停止更新。默认开启的 `prefer_unigram_single_syllable` 在无上文且仅有一个完整音节时优先使用 KenLM 单字词频；有上文、连续拼音或关闭选项时使用模型。KenLM 不可用时回到通常的候选生成流程。模型未配置、禁用或加载失败时保留词典候选。
+后台先返回词典候选，模型候选异步补充。TSF 默认等待已就绪模型的结果，超时先显示当前输入的候选，连续按键不会无限延长等待时间；用户开始浏览候选后，该轮列表停止更新。默认开启的 `prefer_unigram_single_syllable` 在无上文且仅有一个完整音节时优先使用 KenLM 单字词频；有上文、连续拼音或关闭选项时使用模型。KenLM 不可用时回到通常的候选生成流程。模型未配置、禁用或加载失败时保留词典候选。
 
-Dictionary candidates return first, followed asynchronously by model candidates. Once the user starts browsing, the list stops updating for that composition. The default `prefer_unigram_single_syllable` option prefers KenLM single-character frequency for one complete syllable without context. Contextual input, continuous pinyin, or disabling the option uses the model. If KenLM is unavailable, the usual candidate generation path applies. Dictionary candidates remain available if the model is unconfigured, disabled, or fails to load.
+The broker returns dictionary candidates first and model candidates asynchronously. By default TSF buffers provisional rows while a ready model runs. Repeated keys and polls do not restart the timeout. Once the user starts browsing, the list stops updating for that composition. The default `prefer_unigram_single_syllable` option prefers KenLM single-character frequency for one complete syllable without context. Contextual input, continuous pinyin, or disabling the option uses the model. If KenLM is unavailable, the usual candidate generation path applies. Dictionary candidates remain available if the model is unconfigured, disabled, or fails to load.
 
 拆词时默认继续调用 Phono，已选文字作为剩余拼音的上文。可在设置中关闭「拆词时继续使用 Phono 模型」。
 

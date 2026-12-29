@@ -1,5 +1,6 @@
 #include "guids.h"
 #include "key_policy.h"
+#include "candidate_view.h"
 #include "display_attribute.h"
 #include "common/ipc.h"
 #include "common/candidate_colors.h"
@@ -232,6 +233,8 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     std::vector<Candidate> candidates_;
     std::vector<UINT> host_pages_;
     UINT selection_ = 0, page_ = 0, page_size_ = 5;
+    CandidateBuffer deferred_;
+    bool anchor_candidates_=true;
     RECT caret_{};
     bool caret_valid_ = false, horizontal_ = false, updating_ui_ = false;
     std::vector<RECT> candidate_cells_;
@@ -266,7 +269,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         }
         caret_valid_=false; candidate_cells_.clear();
         if (ui_ && ui_id_ != TF_INVALID_COOKIE) { const auto id=std::exchange(ui_id_,TF_INVALID_COOKIE); ui_->EndUIElement(id); }
-        candidates_.clear(); host_pages_.clear(); pending_=false;
+        candidates_.clear(); host_pages_.clear(); pending_=false; deferred_.reset();
         if (dispatch_) KillTimer(dispatch_, kPollTimer);
     }
     void rotate() {
@@ -344,9 +347,20 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
     }
     bool locate_caret(ITfContextView* view, TfEditCookie cookie, ITfRange* range) {
         RECT next{}; BOOL clipped{};
-        // GetTextExt may fail during relayout, or succeed with an empty rectangle.
-        // Neither result may replace the last usable position with the origin.
-        if (!view || FAILED(view->GetTextExt(cookie,range,&next,&clipped)) || next.bottom<=next.top || next.right<next.left) return false;
+        // Ask the host for the composition origin, so moving or scrolling
+        // the document still moves the popup. Never move the real selection.
+        ComPtr<ITfRange> origin;
+        auto locate=[&](ITfRange* target) {
+            return view && target && SUCCEEDED(view->GetTextExt(cookie,target,&next,&clipped)) &&
+                next.bottom>next.top && next.right>=next.left;
+        };
+        if (anchor_candidates_ && composition_) {
+            const bool located=SUCCEEDED(composition_->GetRange(&origin)) && origin &&
+                SUCCEEDED(origin->Collapse(cookie,TF_ANCHOR_START)) && locate(origin.Get());
+            // Retain the last valid anchor through relayout. Some hosts only
+            // expose the active caret, so use it if we have no anchor yet.
+            if (!located && (caret_valid_ || !locate(range))) return false;
+        } else if (!locate(range)) return false;
         HWND owner{}; if (FAILED(view->GetWnd(&owner)) || !owner) owner=GetFocus();
         if (popup_ && owner) SetWindowLongPtrW(popup_,GWLP_HWNDPARENT,reinterpret_cast<LONG_PTR>(owner));
         caret_=next; caret_valid_=true; return true;
@@ -409,6 +423,13 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         if (sensitive(context_.Get(),cookie)) { end(cookie,true); hide(); rotate(); preedit_.clear(); return S_OK; }
         const auto commit=wide(value.value("commit",std::string{}));
         const auto preedit=wide(value.value("preedit",std::string{}));
+        anchor_candidates_=value.value("anchor_candidates",true);
+        if (composition_ && !preedit.empty() && commit.empty() && preedit==preedit_ &&
+            value.value("_op",std::string{})=="poll") {
+            // Polls change candidate state only. Rewriting the same range
+            // triggers a new layout pass and visible flicker in some hosts.
+            return present(value);
+        }
         ComPtr<ITfRange> range;
         if (composition_) composition_->GetRange(&range);
         if (!range) {
@@ -515,7 +536,37 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
                 }
             }
         }
-        preedit_=preedit; candidates_.clear();
+        preedit_=preedit;
+        return present(value);
+    }
+    HRESULT present(const Json& value) {
+        const bool pending=value.value("pending",false) && !preedit_.empty();
+        if (pending && !pending_) {
+            if (!SetTimer(dispatch_,kPollTimer,15,nullptr)) {
+                // Without a timer there is no guaranteed wakeup for fallback.
+                deferred_.reset();
+                publish(value);
+                return S_OK;
+            }
+            // Fast models often finish during the first IPC round trip.
+            PostMessageW(dispatch_,WM_TIMER,kPollTimer,0);
+        }
+        if (!pending) KillTimer(dispatch_,kPollTimer);
+        pending_=pending;
+        if (pending && deferred_.defer(value,GetTickCount64())) {
+            if (deferred_.due(GetTickCount64()) && value.value("seq",std::uint64_t{})>=key_seq_) publish(deferred_.release());
+            return S_OK;
+        }
+        if (!pending) deferred_.reset();
+        // Polling a slow model after fallback must not repeatedly repaint
+        // an identical list or issue duplicate UIElement notifications.
+        if (pending && value.value("_op",std::string{})=="poll" &&
+            candidate_generation_==value.value("candidate_generation",std::uint64_t{})) return S_OK;
+        publish(value);
+        return S_OK;
+    }
+    void publish(const Json& value) {
+        candidates_.clear();
         show_preedit_=value.value("show_preedit",false);
         appearance_=value;
         const auto list_generation=value.value("candidate_generation",value.value("generation",std::uint64_t{}));
@@ -530,8 +581,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         page_size_=static_cast<UINT>(std::clamp(value.value("page_size",5),1,10));
         horizontal_=value.value("candidate_layout","vertical")=="horizontal";
         page_=static_cast<UINT>(std::max(0,value.value("page",0)));
-        pending_=value.value("pending",false);
-        update_ui(); return S_OK;
+        update_ui();
     }
     void receive(Json value) {
         if (value.value("_op",std::string{})=="set_mode") return;
@@ -576,6 +626,10 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         auto context=context_; auto epoch=epoch_;
         if (context && focused_) edit(context.Get(),TF_ES_ASYNC|TF_ES_READWRITE,[this,context,epoch,value=std::move(value)](TfEditCookie cookie) {
             if (context_.Get()!=context.Get() || epoch_!=epoch || !focused_) return S_OK;
+            // A newer keystroke supersedes a queued candidate-only poll.
+            // Key replies must still run because they may carry a commit.
+            if (value.value("_op",std::string{})=="poll" &&
+                value.value("seq",std::uint64_t{})<key_seq_) return S_OK;
             auto result=render(cookie,value); if (epoch_==epoch) rendered_seq_=std::max(rendered_seq_,value.value("seq",std::uint64_t{})); return result;
         });
     }
@@ -584,6 +638,7 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
         updating_ui_=true;
         struct Reset { bool& flag; ~Reset() { flag=false; } } reset{updating_ui_};
         if (preedit_.empty() || !focused_ || !chinese_) { hide(); return; }
+        if (deferred_.waiting()) return;
         if (ui_ && ui_id_==TF_INVALID_COOKIE) {
             BOOL show=TRUE;
             if (SUCCEEDED(ui_->BeginUIElement(this,&show,&ui_id_))) ui_allowed_=show!=FALSE;
@@ -629,7 +684,6 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
             if (IsWindowVisible(popup_)) NotifyWinEvent(EVENT_OBJECT_IME_HIDE,popup_,OBJID_CLIENT,CHILDID_SELF);
             ShowWindow(popup_,SW_HIDE);
         }
-        if (pending_) SetTimer(dispatch_,kPollTimer,35,nullptr); else KillTimer(dispatch_,kPollTimer);
     }
     void resolve_colors() {
         DWORD light=1, bytes=sizeof(light);
@@ -722,9 +776,13 @@ class Service final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
                 return 0;
             }
             if (message==WM_TIMER && wparam==kPollTimer) {
-                if (self->pending_ && !self->poll_queued_) {
+                if (!self->pending_) return 0;
+                const bool due=self->deferred_.due(GetTickCount64()) && self->key_seq_<=self->rendered_seq_;
+                if (!self->poll_queued_ || due) {
                     auto poll=self->request("poll");
-                    if (self->snapshot(self->context_.Get(),poll)) self->poll_queued_=self->enqueue(std::move(poll)); else self->cancel();
+                    if (!self->snapshot(self->context_.Get(),poll)) { self->cancel(); return 0; }
+                    if (!self->poll_queued_) self->poll_queued_=self->enqueue(std::move(poll));
+                    if (due && self->deferred_.waiting()) self->publish(self->deferred_.release());
                 }
                 return 0;
             }
@@ -925,7 +983,11 @@ public:
         const bool candidate_action=key=="Space" || (!shift && key.size()==1 && key[0]>='0' && key[0]<='9') ||
             key=="Tab" || key=="PageUp" || key=="PageDown" || key=="Up" || key=="Down" ||
             key=="-" || key=="=" || key=="_" || key=="+" || key=="Delete";
-        if (candidate_action && !candidates_.empty()) value["candidate_generation"]=candidate_generation_;
+        // Space and number keys always apply to the current input. Do not
+        // pin them to the previous paint or learn a choice made before display.
+        const bool waiting=deferred_.waiting() || barrier;
+        if (candidate_action && waiting) value["unseen_candidates"]=true;
+        else if (candidate_action && !candidates_.empty()) value["candidate_generation"]=candidate_generation_;
         value["virtual_key"]=static_cast<std::uint64_t>(vk); value["key_flags"]=static_cast<std::uint64_t>(flags);
         const auto sequence=value["seq"].get<std::uint64_t>();
         const bool retry_surrounding=!value.value("context_valid",false) && !value.value("sensitive",false);
@@ -936,8 +998,8 @@ public:
         if (key.size()==1 && key[0]>='a' && key[0]<='z') { active_=true; recovery_+=wide(key); }
         else if (key=="Backspace" && !recovery_.empty()) recovery_.pop_back();
         else if (key=="Escape" || key=="Enter") active_=false;
-        else if (key=="Space" && selection_<candidates_.size()) active_=candidates_[selection_].continues;
-        else if (key.size()==1 && key[0]>='0' && key[0]<='9') {
+        else if (key=="Space" && !waiting && selection_<candidates_.size()) active_=candidates_[selection_].continues;
+        else if (!waiting && key.size()==1 && key[0]>='0' && key[0]<='9') {
             const auto index=page_*page_size_+static_cast<UINT>(key[0]=='0'?9:key[0]-'1');
             if (index<candidates_.size()) active_=candidates_[index].continues;
         }
@@ -1062,6 +1124,7 @@ public:
         return S_OK;
     }
     HRESULT choose(UINT index,bool highlight) {
+        if (deferred_.waiting()) return S_FALSE;
         if (!context_ || index>=candidates_.size()) return E_INVALIDARG;
         auto value=request("key"); if (!snapshot(context_.Get(),value)) { cancel(); return E_FAIL; }
         value["key"]=highlight?"Highlight":"Select"; value["index"]=index; value["candidate_generation"]=candidate_generation_;

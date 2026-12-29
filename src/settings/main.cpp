@@ -531,7 +531,7 @@ private:
         constexpr wchar_t script[] = LR"JS((() => {
             const fields = document.getElementById('fields');
             if (!fields || fields.disabled) return {ready:false};
-            const ids = ['input-mode','shuangpin-scheme','page-size','candidate-layout','model-candidate-color','user-candidate-color','invalid-input','learning',
+            const ids = ['input-mode','shuangpin-scheme','anchor-candidates','wait-for-model','model-wait-timeout-ms','page-size','candidate-layout','model-candidate-color','user-candidate-color','invalid-input','learning',
                 'model-enabled','prefer-unigram-single-syllable','user-words-exact-only','user-words-enabled','user-weight','model-weight','native-weight','model-user-candidate-color','dark-model-user-candidate-color','user-word-mode','pause-user-encoding','lexicon-status','model-directory','model-dictionaries','beam-size','reload-model','dictionary-path','language-model-path','english-dictionary-path','english-min-letters','english-max-distance','english-weight','english-candidate-color','dark-english-candidate-color','use-surrounding',
                 'history-characters','context-slots','chinese-punctuation','full-width','full-width-digits','full-width-symbols','lowercase-ascii','normalize-v','separators',
                 'max-pinyin-chars','max-context-length','max-history-length','max-pinyin-length',
@@ -663,6 +663,9 @@ private:
                 user_words_exact_only:exactOnly.checked,user_words_dirty_state:userWordsDirtyState,
                 user_words_enabled:document.getElementById('user-words-enabled').checked,
                 user_weight:Number(document.getElementById('user-weight').value),
+                anchor_candidates:document.getElementById('anchor-candidates').checked,
+                wait_for_model:document.getElementById('wait-for-model').checked,
+                model_wait_timeout_ms:Number(document.getElementById('model-wait-timeout-ms').value),
                 page_size:Number(pageSize.value),input_mode:mode.value,
                 shuangpin_scheme:document.getElementById('shuangpin-scheme').value,
                 model_enabled:document.getElementById('model-enabled').checked,
@@ -703,7 +706,7 @@ private:
                             test_dom_.value("language_model_picker", false) && test_dom_.value("dictionaries_collapsed", false) && test_dom_.value("core_picker_removed", false) &&
                             test_dom_.value("scheme_toggle", false) && test_dom_.value("validation", false) &&
                             test_dom_.value("reverted", false) && test_dom_.value("footer_visible", false);
-                        for (const char* key : {"english_dictionary_path", "english_min_letters", "english_max_distance", "english_weight", "native_weight", "model_weight", "model_user_candidate_color", "dark_model_user_candidate_color", "english_candidate_color", "dark_english_candidate_color", "model_directory", "dictionary_path", "language_model_path", "prefer_unigram_single_syllable", "user_words_exact_only", "user_words_enabled", "user_weight", "page_size", "candidate_layout", "model_candidate_color", "user_candidate_color", "input_mode", "shuangpin_scheme", "model_enabled", "full_width", "full_width_digits", "full_width_symbols", "chinese_punctuation"})
+                        for (const char* key : {"english_dictionary_path", "english_min_letters", "english_max_distance", "english_weight", "native_weight", "model_weight", "model_user_candidate_color", "dark_model_user_candidate_color", "english_candidate_color", "dark_english_candidate_color", "model_directory", "dictionary_path", "language_model_path", "prefer_unigram_single_syllable", "user_words_exact_only", "user_words_enabled", "user_weight", "anchor_candidates", "wait_for_model", "model_wait_timeout_ms", "page_size", "candidate_layout", "model_candidate_color", "user_candidate_color", "input_mode", "shuangpin_scheme", "model_enabled", "full_width", "full_width_digits", "full_width_symbols", "chinese_punctuation"})
                             valid = valid && test_dom_.at(key) == test_config_.at(key);
                         if (!valid) {
                             finish_self_test({{"ok", false}, {"error", "Settings DOM or configuration binding check failed"}, {"dom", test_dom_}});
