@@ -1,4 +1,7 @@
 #include "engine.h"
+#include "candidate_groups.h"
+#include "common/candidate_colors.h"
+#include "sdk.h"
 #include "lexicon.h"
 #include "dictionary.h"
 #include "language_model.h"
@@ -19,16 +22,6 @@
 namespace euphony {
 using json = nlohmann::json;
 namespace {
-struct Candidate {
-    std::string text, commit, pinyin;
-    bool model = false;
-    size_t consumed = 0;
-    std::vector<CandidatePiece> pieces;
-    bool user = false;
-    bool preferred = false;
-    bool english = false;
-    bool operator==(const Candidate&) const = default;
-};
 struct Selection { std::string source, text, pinyin; bool learnable; };
 struct CandidateSnapshot {
     uint64_t generation = 0;
@@ -151,6 +144,7 @@ struct Engine::Change {
 struct Engine::Impl : Resources {
     json config;
     std::unique_ptr<EnglishDictionary> englishDictionary;
+    std::unique_ptr<Api> ranking;
     Lexicon lexicon;
     std::unique_ptr<Core> core;
     Frequencies words;
@@ -175,6 +169,8 @@ struct Engine::Impl : Resources {
             if (!core) core = std::make_unique<Core>(&lexicon);
             return core->infer(request);
         }) {
+        try { ranking=std::make_unique<Api>(coreSettings().library); }
+        catch (const std::exception& error) { modelError=error.what(); }
         words=lexicon.open(std::filesystem::u8path(config.value("user_directory","")));
         attachLearning(config,words);
         lexicon.pause(config.value("pause_user_encoding",false));
@@ -331,34 +327,15 @@ struct Engine::Impl : Resources {
         }
     }
     void mergeCandidates(State& state, const std::vector<Candidate>& models = {}) {
-        std::vector<Candidate> before, after, english;
+        std::vector<Candidate> english;
         const auto englishMin=static_cast<size_t>(config.value("english_min_letters",6));
         if (englishDictionary && state.cursor==state.raw.size() && state.raw.size()>=englishMin) {
             for (const auto& word:englishDictionary->lookup(state.raw,5,static_cast<size_t>(config.value("english_max_distance",1)),englishMin))
                 english.push_back({word,word,{},false,state.raw.size(),{},false,false,true});
         }
-        // Providers append in this order within each side of the model list.
-        // Placement is independent of the source used for duplicate provenance.
-        for (const auto& candidate:state.dictionary)
-            if (candidate.user && (candidate.consumed==state.raw.size() || utf8Tail(candidate.commit,1)!=candidate.commit))
-                (config.value("user_words_first",true) && candidate.preferred ? before : after).push_back(candidate);
-        auto& englishSide=config.value("english_words_first",true) ? before : after;
-        englishSide.insert(englishSide.end(),english.begin(),english.end());
-        std::unordered_map<std::string,Candidate> provenance;
-        for (const auto& source:config.value("candidate_source_priority",std::vector<std::string>{"model","user","english"})) {
-            if (source=="model") for (const auto& candidate:models) provenance.try_emplace(candidate.commit,candidate);
-            if (source=="user") for (const auto& candidate:state.dictionary) if (candidate.user) provenance.try_emplace(candidate.commit,candidate);
-            if (source=="english") for (const auto& candidate:english) provenance.try_emplace(candidate.commit,candidate);
-        }
-        std::unordered_set<std::string> seen;
-        state.candidates.clear();
-        auto append=[&](const std::vector<Candidate>& candidates) {
-            for (const auto& candidate:candidates) if (seen.insert(candidate.commit).second) {
-                const auto source=provenance.find(candidate.commit);
-                state.candidates.push_back(source==provenance.end() ? candidate : source->second);
-            }
-        };
-        append(before); append(models); append(after); append(state.dictionary);
+        state.candidates=rankCandidates(ranking.get(),config,state.raw.size(),models,english,state.dictionary);
+        const auto limit=64+models.size()+english.size();
+        if (state.candidates.size()>limit) state.candidates.resize(limit);
     }
     void drain() {
         std::deque<Completion> finished;
@@ -513,13 +490,15 @@ struct Engine::Impl : Resources {
         }
         if (pairs && !rows.empty()) preferShuangpinReading(*converted,rows.front().pinyin);
         rows.insert(rows.end(),rules.begin(),rules.end());
-        // Retain libime order among equally preferred candidates.
-        std::stable_sort(rows.begin(),rows.end(),[&](const auto& a,const auto& b) {
-            return dictionary->priority(a)>dictionary->priority(b);
-        });
-        std::unordered_set<std::string> seen;
-        std::erase_if(rows,[&](const auto& row) { return !seen.insert(row.text).second; });
-        if (rows.size()>64) rows.resize(64);
+        // Preserve native order. User frequency is ranked independently.
+        // Rule hits follow libime, which may already have hundreds of rows.
+        // Do not discard a learned reading before ranking or merging it.
+        if (rows.size()>64) {
+            auto tail=rows.begin()+64;
+            rows.erase(std::remove_if(tail,rows.end(),[&](const auto& row) {
+                return !ruleWords(config) || !dictionary->frequency(row.pinyin,row.text);
+            }),rows.end());
+        }
         return rows;
     }
     std::vector<DictionaryCandidate> ruleCandidates(State& state, ShuangpinConversion* converted, bool* unigramOnly) {
@@ -620,6 +599,8 @@ struct Engine::Impl : Resources {
                 native.consumed, std::move(presentation.pieces),
                 ruleWords(config) && dictionary && dictionary->frequency(native.pinyin,presentation.committed) != 0,
                 dictionary && dictionary->priority(native) != 0});
+            auto& row=state.dictionary.back();
+            if (row.user) row.frequency=dictionary->frequency(row.pinyin,row.commit);
         }
         if (state.dictionary.empty() && converted.tokens.empty() && !converted.invalid.empty()) {
             auto presentation = presentCandidate({},converted.invalid,
@@ -680,7 +661,9 @@ struct Engine::Impl : Resources {
         if (index >= state.candidates.size()) return false;
         const auto candidate = state.candidates[index];
         cancel(state);
-        if (candidate.english || (candidate.model && state.selected.empty())) {
+        // A model completion after a manual split can teach the whole phrase.
+        // A direct model selection (including a user overlap) never teaches itself.
+        if ((candidate.model && state.selected.empty()) || (!candidate.model && candidate.english)) {
             commit(state, output, state.selectedText() + candidate.commit);
             return true;
         }
@@ -809,12 +792,9 @@ struct Engine::Impl : Resources {
         if (key == "Escape") { clear(state); return true; }
         if (key == "Delete" && state.selection < state.candidates.size() && dictionary) {
             const auto& displayed = state.candidates[state.selection];
-            const auto user=std::find_if(state.dictionary.begin(),state.dictionary.end(),[&](const auto& row) {
-                return row.user && row.commit==displayed.commit && row.consumed==displayed.consumed;
-            });
-            if (user!=state.dictionary.end()) {
+            if (displayed.user) {
                 if (request.contains("candidate_generation") && request.at("candidate_generation").get<uint64_t>() != state.candidateGeneration) return false;
-                const auto reading=user->pinyin, word=user->commit;
+                const auto reading=displayed.userReading, word=displayed.commit;
                 changeWord(reading,word,0);
                 invalidateDeletedWord(reading,word);
                 update(session,state);
@@ -854,26 +834,24 @@ struct Engine::Impl : Resources {
             json pieces = json::array();
             for (const auto& piece : candidate.pieces) pieces.push_back({{"text",piece.text},{"deleted",piece.deleted}});
             candidates.push_back({{"text",candidate.text},{"commit",prefix+candidate.commit},{"model",candidate.model},
-                {"user",candidate.user},{"english",candidate.english},
+                {"user",candidate.user},{"english",candidate.english},{"traditional",candidate.traditional},
                 {"continues",!candidate.model && candidate.consumed < state.raw.size()},{"pieces",std::move(pieces)}});
         }
-        return {{"version",1},{"session",session},{"seq",seq},{"eaten",eaten},{"preedit",prefix+state.raw},
+        json reply={{"version",1},{"session",session},{"seq",seq},{"eaten",eaten},{"preedit",prefix+state.raw},
             {"cursor",utf16Length(prefix+state.raw.substr(0,state.cursor))},{"commit",commit},
             {"commit_cursor_back",state.commitCursorBack},{"candidates",std::move(candidates)},
             {"selection",state.selection},{"page",state.selection/state.pageSize},{"page_size",state.pageSize},
             {"theme",config.value("theme","system")},
-            {"background_color",config.value("background_color","#FAFBFF")},
-            {"dark_background_color",config.value("dark_background_color","#282828")},
-            {"dark_model_candidate_color",config.value("dark_model_candidate_color","#204532")},
-            {"dark_user_candidate_color",config.value("dark_user_candidate_color","#442D50")},
-            {"english_candidate_color",config.value("english_candidate_color","#FFF2C6")},
-            {"dark_english_candidate_color",config.value("dark_english_candidate_color","#514627")},
             {"show_preedit",config.value("show_preedit",false)},
             {"candidate_layout",state.layout},
-            {"model_candidate_color",config.value("model_candidate_color", "#DFF2E5")},
-            {"user_candidate_color",config.value("user_candidate_color", "#FBE4EC")},
             {"generation",state.generation},{"candidate_generation",state.candidateGeneration},{"candidate_source",state.candidateSource},
             {"pending",state.pending},{"error",state.error}};
+        for (auto color : candidateColors) {
+            const auto dark="dark_"+std::string(color.key);
+            reply[color.key]=config.value(color.key,color.light);
+            reply[dark]=config.value(dark,color.dark);
+        }
+        return reply;
     }
 };
 Engine::Engine(const json& config) : impl_(std::make_unique<Impl>(config)) { }
@@ -906,7 +884,7 @@ void Engine::apply(Change& change,const std::function<void()>& persist) {
     const bool userChanged=changed(impl.config,next,{"user_words_enabled","user_word_mode","user_words_exact_only"});
     const bool refresh=change.resources || change.replaceModel || change.replaceEnglish || historyChanged ||
         userChanged || changed(impl.config,next,{"invalid_input","prefer_unigram_single_syllable","model_in_split_mode",
-        "english_min_letters","english_max_distance","english_words_first","user_words_first","candidate_source_priority"});
+        "english_min_letters","english_max_distance","model_weight","user_weight","english_weight","native_weight"});
     if (change.resources) change.resources->attachLearning(next,impl.words);
     persist();
     if (refresh) for (auto& [name,state] : impl.states) {
@@ -1006,7 +984,9 @@ json Engine::handle(const json& request) {
     }
     if (op=="key" && request.contains("candidate_generation") &&
             request.at("candidate_generation").get<uint64_t>()!=state.candidateGeneration)
-        return impl.response(session,seq,state,false,{});
+        // TSF replays unconsumed Delete and number keys into the document.
+        // An expired candidate action must not edit the application instead.
+        return impl.response(session,seq,state,true,{});
     if (op == "key") eaten = impl.key(session,state,request,commit);
     else if (op == "reset" || op == "close") {
         impl.clear(state); state.history.clear(); state.pendingPrefixes.clear();

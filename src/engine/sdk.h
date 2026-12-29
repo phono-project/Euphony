@@ -35,6 +35,7 @@ struct Api {
     decltype(&::phono_session_replace_context) phono_session_replace_context = nullptr;
     decltype(&::phono_session_generate) phono_session_generate = nullptr;
     decltype(&::phono_generate_result_free) phono_generate_result_free = nullptr;
+    decltype(&::phono_candidates_rank) phono_candidates_rank = nullptr;
     decltype(&::phono_free) phono_free = nullptr;
     decltype(&::phono_error_name) phono_error_name = nullptr;
     decltype(&::phono_last_error_message) phono_last_error_message = nullptr;
@@ -83,6 +84,7 @@ struct Api {
             phono_session_replace_context = symbol<decltype(phono_session_replace_context)>("phono_session_replace_context");
             phono_session_generate = symbol<decltype(phono_session_generate)>("phono_session_generate");
             phono_generate_result_free = symbol<decltype(phono_generate_result_free)>("phono_generate_result_free");
+            phono_candidates_rank = symbol<decltype(phono_candidates_rank)>("phono_candidates_rank");
             phono_free = symbol<decltype(phono_free)>("phono_free");
             phono_error_name = symbol<decltype(phono_error_name)>("phono_error_name");
             phono_last_error_message = symbol<decltype(phono_last_error_message)>("phono_last_error_message");

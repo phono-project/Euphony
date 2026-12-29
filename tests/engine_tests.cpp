@@ -1,4 +1,5 @@
 #include "engine/engine.h"
+#include "common/candidate_colors.h"
 #include "engine/lexicon.h"
 #include "engine/dictionary.h"
 #include "engine/language_model.h"
@@ -444,6 +445,14 @@ int main(int argc,char** argv) {
 #endif
     auto temp = std::filesystem::temp_directory_path() / ("euphony-engine-test-"+std::to_string(pid));
     try {
+        constexpr std::string_view tintKeys[]={"background_color","model_candidate_color","user_candidate_color",
+            "model_user_candidate_color","english_candidate_color","model_english_candidate_color",
+            "user_english_candidate_color","model_user_english_candidate_color"};
+        static_assert(std::size(candidateColors)==std::size(tintKeys));
+        for (unsigned mask=0;mask<std::size(tintKeys);++mask) {
+            auto tint=candidateTint(mask&1,mask&2,mask&4);
+            check(candidateColors[tint].key==tintKeys[mask],"independent combination palette");
+        }
         if (argc==2) { storageTest(argv[1]); return 0; }
         std::filesystem::create_directories(temp);
         auto fixture = temp / "dictionary.tsv";
@@ -738,6 +747,7 @@ int main(int argc,char** argv) {
             }
             Dictionary restored(fixture);restore(restored,directory);
             check(restored.frequency("ni'hao'ma","倪好嘛")==2,"whole phrase count persists");
+            memoryConfig["user_weight"]=140;
             memoryConfig["model_enabled"]=true;memoryConfig["model_directory"]=temp.string();
             {
                 Engine engine(memoryConfig,[](const Request&) {Result result;result.ready=true;result.candidates={"你好嘛"};return result;});
@@ -764,6 +774,36 @@ int main(int argc,char** argv) {
             }
             Dictionary deletedAgain(fixture);restore(deletedAgain,directory);
             check(deletedAgain.frequency("ni'hao'ma","倪好嘛")==0,"shuangpin deletion persists");
+        }
+        {
+            // Same surface and initials, different readings. The model has
+            // no reading of its own for a direct commit.
+            const auto dir=temp/"ambiguous-delete";
+            const auto path=temp/"ambiguous.tsv";
+            { std::ofstream out(path); out<<"你\tni\t0\n好\thao\t0\n海\thai\t0\n"; }
+            Dictionary entries(path);
+            entries.learn("ni'hao","你好");
+            entries.learn("ni'hao","你好");
+            entries.learn("ni'hai","你好");
+            seedLegacy(dir,entries);
+            auto settings=config;
+            settings["dictionary_path"]=path.string();
+            settings["user_directory"]=dir.string();
+            settings["model_enabled"]=true;
+            settings["model_directory"]=temp.string();
+            {
+                Engine engine(settings,[](const Request&){
+                    Result result;result.ready=true;result.candidates={"你好"};return result;
+                });
+                Client c{engine,"ambiguous"};
+                auto answer=waitForModel(c,c.type("nh"));
+                auto first=answer["candidates"].at(0);
+                check(first["user"]==true && first["model"]==true,"merged abbreviated user hit");
+                auto after=waitForModel(c,c.request("key","Delete",{{"candidate_generation",answer["candidate_generation"]}}));
+                check(after["candidates"].at(0)["user"]==true,"other matching reading remains selectable");
+            }
+            const auto remaining=stored(dir);
+            check(remaining.size()==1 && remaining.at("ni'hai\t你好")==1,"Delete targets only the highest-frequency reading");
         }
         for (bool early : {false, true}) {
             auto settings = config;
@@ -946,7 +986,7 @@ int main(int argc,char** argv) {
             const auto directory=temp/(std::string("user-options-")+mode+(enabled?"-on":"-off")+(first?"-first":"-after"));
             Dictionary personal(fixture);personal.learn("ni'hao'ma","倪好嘛");seedLegacy(directory,personal);
             auto settings=config;settings["user_directory"]=directory.string();settings["input_mode"]=mode;
-            settings["user_words_enabled"]=enabled;settings["user_words_first"]=first;settings["learning"]=false;
+            settings["user_words_enabled"]=enabled;settings["user_weight"]=first?140:40;settings["learning"]=false;
             settings["model_enabled"]=true;settings["model_directory"]=temp.string();
             {
                 Engine engine(settings,[](const Request&) {Result result;result.ready=true;result.candidates={"模型整句"};return result;});
@@ -975,7 +1015,7 @@ int main(int argc,char** argv) {
             const auto directory=temp/(std::string("exact-memory-")+mode+(exactOnly?"-on":"-off"));
             Dictionary personal(fixture);personal.learn("ni'hao","倪好");seedLegacy(directory,personal);
             auto settings=config;settings["user_directory"]=directory.string();settings["input_mode"]=mode;
-            settings["user_words_exact_only"]=exactOnly;
+            settings["user_words_exact_only"]=exactOnly;settings["user_weight"]=140;
             settings["model_enabled"]=true;settings["model_directory"]=temp.string();
             Engine engine(settings,[](const Request&) {Result result;result.ready=true;result.candidates={"模型整句"};return result;});
             Client client{engine,"exact-memory"};
@@ -1142,7 +1182,7 @@ int main(int argc,char** argv) {
             for(bool userFirst:{false,true}) for(bool englishFirst:{false,true}) {
                 auto settings=config;settings["model_enabled"]=true;settings["model_directory"]=temp.string();
                 settings["user_directory"]=directory.string();settings["learning"]=false;
-                settings["english_dictionary_path"]=englishFile.string();settings["english_min_letters"]=4;settings["english_max_distance"]=2;settings["user_words_first"]=userFirst;settings["english_words_first"]=englishFirst;
+                settings["english_dictionary_path"]=englishFile.string();settings["english_min_letters"]=4;settings["english_max_distance"]=2;settings["user_weight"]=userFirst?140:40;settings["english_weight"]=englishFirst?120:20;
                 Engine engine(settings,[](const Request&){Result result;result.ready=true;result.candidates={"模型词","模型二"};return result;});
                 Client client{engine,"placement"};auto answer=wait(client,client.type("nihao"));
                 std::vector<std::string> expected;
@@ -1159,23 +1199,102 @@ int main(int argc,char** argv) {
             auto settings=config;settings["model_enabled"]=true;settings["model_directory"]=temp.string();settings["user_directory"]=directory.string();settings["learning"]=false;
             settings["english_dictionary_path"]=englishFile.string();settings["english_min_letters"]=5;
             {
-            Engine engine(settings,[](const Request&){Result result;result.ready=true;result.candidates={"倪好","nihao"};return result;});
+            Engine engine(settings,[](const Request&){Result result;result.ready=true;result.candidates={"nihao","倪好","倪好"};return result;});
             Client client{engine,"provenance"};auto answer=wait(client,client.type("niha"));
             for(const auto& candidate:answer["candidates"])check(candidate["english"]==false,"English minimum length is configurable");
             answer=wait(client,client.type("o"));
-            check(answer["candidates"][0]["text"]=="倪好" && answer["candidates"][0]["model"]==true && answer["candidates"][0]["user"]==false,"model wins duplicate user provenance");
-            check(answer["candidates"][1]["text"]=="nihao" && answer["candidates"][1]["model"]==true && answer["candidates"][1]["english"]==false,"model wins duplicate English provenance");
+            check(answer["candidates"][0]["text"]=="倪好" && answer["candidates"][0]["model"]==true && answer["candidates"][0]["user"]==true,"user and model evidence outrank earlier English and model hit");
+            check(answer["candidates"][1]["text"]=="nihao" && answer["candidates"][1]["model"]==true && answer["candidates"][1]["english"]==true,"model and English evidence retained");
+            check(std::count_if(answer["candidates"].begin(),answer["candidates"].end(),
+                [](const auto& c){return c["commit"]=="倪好";})==1,"duplicate beams merge once");
+            check(answer["model_user_candidate_color"]=="#FFA6CB","pink model/user tint");
             auto removed=wait(client,client.request("key","Delete",{{"candidate_generation",answer["candidate_generation"]}}));
-            check(removed["candidates"][row(removed,"倪好")]["model"]==true,"Delete keeps the overlapping model candidate");
+            check(removed["candidates"][row(removed,"倪好")]["model"]==true && removed["candidates"][row(removed,"倪好")]["user"]==false,"Delete keeps the overlapping model candidate");
             }
             check(!stored(directory).contains("ni'hao\t倪好"),"Delete removes the underlying user entry");
             put(directory,"ni'hao","倪好");
             {
-            settings["candidate_source_priority"]={"english","user","model"};
-            Engine custom(settings,[](const Request&){Result result;result.ready=true;result.candidates={"倪好","nihao"};return result;});
-            Client customClient{custom,"custom-priority"};auto customAnswer=wait(customClient,customClient.type("nihao"));
-            check(customAnswer["candidates"][0]["user"]==true && customAnswer["candidates"][1]["english"]==true,"hidden source priority controls duplicate provenance");
+                settings["learning"]=true;
+                settings["dark_model_user_candidate_color"]="#AA3377";
+                Engine custom(settings,[](const Request&){
+                    Result result;result.ready=true;result.candidates={"nihao","倪好","你"};return result;
+                });
+                Client c{custom,"weighted"};
+                auto answer=wait(c,c.type("nihao"));
+                check(answer["dark_model_user_candidate_color"]=="#AA3377","custom combined color on wire");
+                auto reweight=[&](json patch) {
+                    auto next=settings;next.merge_patch(patch);
+                    auto change=Engine::prepare(settings,next);
+                    custom.apply(*change,[&]{settings=next;});
+                    answer=wait(c,c.request("poll"));
+                };
+                reweight({{"english_weight",60}});
+                check(answer["candidates"][0]["commit"]=="nihao","hot update reranks without typing");
+                reweight({{"english_weight",40}});
+                check(answer["candidates"][0]["commit"]=="倪好","user rank breaks equal scores before model order");
+                check(c.request("key","Space")["commit"]=="倪好","model and user commit once");
+                c.request("reset");
+                answer=wait(c,c.type("nihao"));
+                size_t prefix=999, full=999;
+                for (size_t i=0;i<answer["candidates"].size();++i) {
+                    const auto& item=answer["candidates"][i];
+                    if (item["commit"]=="你" && item["continues"]==true && prefix==999) prefix=i;
+                    if (item["commit"]=="你" && item["continues"]==false) full=i;
+                }
+                check(prefix!=999 && full!=999,"same text with different consumption stays selectable");
+                auto split=c.request("key","Select",{{"index",prefix},{"candidate_generation",answer["candidate_generation"]}});
+                check(split["commit"]=="" && split["preedit"]=="你hao","partial action preserves suffix");
+                c.request("reset");
+                answer=wait(c,c.type("nihao"));
+                check(c.request("key","Select",{{"index",full},{"candidate_generation",answer["candidate_generation"]}})["commit"]=="你",
+                    "full action consumes all input");
+                reweight({{"native_weight",200},{"model_weight",0},{"user_weight",0},{"english_weight",100}});
+                answer=wait(c,c.type("nihao"));
+                check(answer["candidates"][0]["traditional"]==true,"native evidence contributes when weighted");
             }
+            check(stored(directory).at("ni'hao\t倪好")==1,"direct model hit does not teach itself");
+            settings["english_weight"]=20;settings["native_weight"]=0;
+            settings["model_weight"]=100;settings["user_weight"]=40;
+            {
+                auto freq=temp/"frequency-tie";
+                Dictionary entries(fixture);
+                entries.learn("ni'hao","倪好");
+                entries.learn("ni'hao","你好");
+                entries.learn("ni'hao","你好");
+                seedLegacy(freq,entries);
+                auto weights=settings;
+                weights["user_directory"]=freq.string();
+                weights["native_weight"]=0;
+                weights["model_weight"]=100;
+                weights["user_weight"]=40;
+                weights["english_weight"]=60;
+                Engine ranked(weights,[](const Request&){
+                    Result result;result.ready=true;result.candidates={"倪好","倪好","你好","nihao"};return result;
+                });
+                Client c{ranked,"frequency"};
+                const auto list=wait(c,c.type("nihao")).at("candidates");
+                check(list[0]["commit"]=="nihao" && list[1]["commit"]=="你好" && list[2]["commit"]=="倪好",
+                    "each source scores once and user frequency breaks ties before beam order");
+            }
+            put(directory,"ni'hao","nihao");
+            {
+                Engine overlap(settings,[](const Request&){
+                    Result result;result.ready=true;result.candidates={"nihao"};return result;
+                });
+                Client c{overlap,"all-sources"};
+                auto answer=wait(c,c.type("nihao"));
+                auto first=answer["candidates"].at(0);
+                check(first["model"]==true && first["english"]==true && first["user"]==true &&
+                    first["traditional"]==true,"all sources survive a single merged action");
+                auto token=answer["candidate_generation"];
+                auto after=wait(c,c.request("key","Delete",{{"candidate_generation",token}}));
+                const auto& remaining=after["candidates"][row(after,"nihao")];
+                check(remaining["model"]==true && remaining["english"]==true && remaining["user"]==false,
+                    "only user evidence disappears");
+                auto stale=c.request("key","Delete",{{"candidate_generation",token}});
+                check(stale["eaten"]==true && stale["preedit"]=="nihao","stale Delete must not reach application");
+            }
+            check(!stored(directory).contains("ni'hao\tnihao"),"delete the matching reading and surface");
             settings["model_enabled"]=false;settings["input_mode"]="shuangpin";settings["english_min_letters"]=4;
             Engine pairs(settings);Client pair{pairs,"english-pairs"};auto answer=pair.type("nihc");
             check(answer["candidates"][0]["text"]=="倪好" && answer["candidates"][1]["text"]=="nihc","shuangpin English matches original letters");

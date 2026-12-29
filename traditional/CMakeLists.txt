@@ -97,7 +97,7 @@ if(NOT WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../src/engine/engine.cpp")
     find_path(JSON_INCLUDE nlohmann/json.hpp REQUIRED)
     set(engine "${CMAKE_CURRENT_SOURCE_DIR}/../src/engine")
     add_library(portable_engine STATIC
-        "${engine}/engine.cpp" "${engine}/dictionary.cpp" "${engine}/language_model.cpp"
+        "${engine}/engine.cpp" "${engine}/candidate_groups.cpp" "${engine}/dictionary.cpp" "${engine}/language_model.cpp"
         "${engine}/presentation.cpp" "${engine}/shuangpin.cpp" "${engine}/worker.cpp"
         "${engine}/traditional_runtime.cpp")
     if(PHONO_CORE_SDK_DIR)
