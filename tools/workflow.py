@@ -8,6 +8,7 @@ import sys
 import tempfile
 import zipfile
 
+from download_core import LOCK as CORE
 from version import ROOT, VERSION, PACKAGE, PACKAGE_NAME
 
 def run(*arguments):
@@ -27,6 +28,8 @@ def package():
     for name in required:
         if not (stage / name).is_file():
             raise RuntimeError(f"Package is missing {name}")
+    if (stage / "licenses/phono-core/VERSION").read_text(encoding="utf-8").strip() != CORE["version"]:
+        raise RuntimeError("Packaged core SDK version mismatch")
     if (stage / "VERSION").read_text(encoding="utf-8").strip() != VERSION:
         raise RuntimeError("Package version mismatch")
     if PACKAGE.exists():
@@ -71,6 +74,7 @@ def main():
     parser.add_argument("--iscc", type=Path, help="Path to the Inno Setup 6 compiler")
     parser.add_argument("--core-sdk", type=Path, default=os.environ.get("PHONO_CORE_SDK_DIR"))
     parser.add_argument("--model-dir", type=Path, default=os.environ.get("PHONO_TEST_MODEL_DIR"))
+    parser.add_argument("--dictionary-dir", type=Path, default=os.environ.get("PHONO_TEST_DICTIONARY_DIR"))
     args = parser.parse_args()
     if args.action == "build":
         run(sys.executable, "tools/traditional.py")
@@ -92,14 +96,15 @@ def main():
         for tool in ("ui_test", "tray_test"):
             run(sys.executable, f"tools/{tool}.py", "--bin-dir", str(PACKAGE))
     elif args.action == "release":
-        if not args.model_dir or not (args.model_dir / "config.json").is_file():
-            raise SystemExit("Release validation requires --model-dir or PHONO_TEST_MODEL_DIR; missing models fail.")
+        if not args.model_dir or not args.dictionary_dir:
+            raise SystemExit("Release validation requires both --model-dir and --dictionary-dir")
         archive = ROOT / "dist" / f"{PACKAGE_NAME}.zip"
         with tempfile.TemporaryDirectory(prefix="euphony-release-") as temporary:
             with zipfile.ZipFile(archive) as source:
                 source.extractall(temporary)
             unpacked = Path(temporary) / PACKAGE_NAME
-            run(sys.executable, "tools/smoke.py", "--bin-dir", str(unpacked), "--model-dir", str(args.model_dir.resolve()))
+            run(sys.executable, "tools/smoke.py", "--bin-dir", str(unpacked), "--model-dir", str(args.model_dir.resolve()),
+                "--dictionary-dir", str(args.dictionary_dir.resolve()))
 
 if __name__ == '__main__':
     main()

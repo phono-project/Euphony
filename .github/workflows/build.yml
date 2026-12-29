@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       release_checks:
-        description: Run installer lifecycle, real-model and extracted-ZIP validation
+        description: Run installer lifecycle checks
         type: boolean
         default: false
       clean_dependencies:
@@ -29,8 +29,27 @@ concurrency:
 jobs:
   traditional:
     runs-on: ubuntu-24.04
+    env:
+      PHONO_CORE_SDK_DIR: ${{ github.workspace }}/.deps/test-core-linux
+      PHONO_TEST_MODEL_DIR: ${{ github.workspace }}/.cache/models/model
+      PHONO_TEST_DICTIONARY_DIR: ${{ github.workspace }}/.cache/models/base
+      PHONO_REQUIRE_TEST_MODEL: "1"
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - uses: actions/cache@v4
+        id: packages
+        if: inputs.clean_dependencies != true
+        with:
+          path: .cache/models
+          key: ${{ runner.os }}-rvq-packages-${{ hashFiles('dependencies.json') }}
+      - name: Verify and unpack the release model and base dictionary
+        if: steps.packages.outputs.cache-hit != 'true'
+        run: python tools/download_models.py
+      - name: Prepare the Linux test SDK
+        run: python tools/download_core.py --target linux-x86_64 --output "$PHONO_CORE_SDK_DIR"
       - name: Build and exercise the standalone C ABI with real data
         run: |
           sudo apt-get update
@@ -71,7 +90,6 @@ jobs:
           $deps=Get-Content dependencies.json -Raw | ConvertFrom-Json
           $vcpkg=Get-Content vcpkg.json -Raw | ConvertFrom-Json
           "key=$($vcpkg.'builtin-baseline')-$($deps.webview2.version)-$($deps.dictionary.version)-$($deps.language_model.version)-$($deps.core.version)" >> $env:GITHUB_OUTPUT
-          "model=$($deps.model.repository)-$($deps.model.revision)" >> $env:GITHUB_OUTPUT
       - uses: actions/cache@v4
         if: inputs.clean_dependencies != true
         with:
@@ -93,7 +111,23 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build private LLVM-MinGW DLL, MSVC consumer and both TSF architectures
         run: pixi run python tools/workflow.py build
-      - name: Run CTest and isolated IPC
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - uses: actions/cache@v4
+        id: packages
+        if: inputs.clean_dependencies != true
+        with:
+          path: .cache/models
+          key: ${{ runner.os }}-rvq-packages-${{ hashFiles('dependencies.json') }}
+      - name: Verify and unpack the release model and base dictionary
+        if: steps.packages.outputs.cache-hit != 'true'
+        run: python tools/download_models.py
+      - name: Run MSVC CTest with real packages and isolated IPC
+        env:
+          PHONO_TEST_MODEL_DIR: ${{ github.workspace }}/.cache/models/model
+          PHONO_TEST_DICTIONARY_DIR: ${{ github.workspace }}/.cache/models/base
+          PHONO_REQUIRE_TEST_MODEL: "1"
         run: pixi run python tools/workflow.py test
       - name: Package and test the extracted DLL with native MSVC
         run: pixi run python tools/workflow.py package
@@ -102,19 +136,8 @@ jobs:
       - name: Validate installer, upgrade and uninstaller on the disposable runner
         if: github.event_name == 'release' || inputs.release_checks == true
         run: pixi run python tools/installer_test.py
-      - name: Cache the fixed release model
-        id: release_model
-        if: (github.event_name == 'release' || inputs.release_checks == true) && inputs.clean_dependencies != true
-        uses: actions/cache@v4
-        with:
-          path: .cache/models/phonop2c_v2_2_base_w8a8_model
-          key: windows-release-model-${{ steps.dependencies.outputs.model }}
-      - name: Download the fixed release model
-        if: (github.event_name == 'release' || inputs.release_checks == true) && steps.release_model.outputs.cache-hit != 'true'
-        run: pixi run python tools/download_models.py
       - name: Validate real inference from the extracted ZIP
-        if: github.event_name == 'release' || inputs.release_checks == true
-        run: pixi run python tools/workflow.py release --model-dir .cache/models/phonop2c_v2_2_base_w8a8_model
+        run: pixi run python tools/workflow.py release --model-dir .cache/models/model --dictionary-dir .cache/models/base
       - name: Run desktop interaction checks
         if: inputs.desktop_checks == true
         run: pixi run python tools/workflow.py desktop

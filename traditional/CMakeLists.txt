@@ -99,7 +99,18 @@ if(NOT WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../src/engine/engine.cpp")
     add_library(portable_engine STATIC
         "${engine}/engine.cpp" "${engine}/dictionary.cpp" "${engine}/language_model.cpp"
         "${engine}/presentation.cpp" "${engine}/shuangpin.cpp" "${engine}/worker.cpp"
-        "${engine}/traditional_runtime.cpp" ../tests/portable_core.cpp)
+        "${engine}/traditional_runtime.cpp")
+    if(PHONO_CORE_SDK_DIR)
+        file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../dependencies.json" dependency_lock)
+        string(JSON core_version GET "${dependency_lock}" core version)
+        find_package(phono-core ${core_version} EXACT CONFIG REQUIRED
+            PATHS "${PHONO_CORE_SDK_DIR}" NO_DEFAULT_PATH)
+        target_sources(portable_engine PRIVATE "${engine}/core_dynamic.cpp")
+        target_include_directories(portable_engine PRIVATE $<TARGET_PROPERTY:phono::core,INTERFACE_INCLUDE_DIRECTORIES>)
+        file(COPY "${PHONO_CORE_SDK_DIR}/lib/libphono_core.so" DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
+    else()
+        target_sources(portable_engine PRIVATE ../tests/portable_core.cpp)
+    endif()
     target_include_directories(portable_engine PUBLIC ../src "${JSON_INCLUDE}" PRIVATE .)
     target_link_libraries(portable_engine PUBLIC lm Threads::Threads ${CMAKE_DL_LIBS})
     add_executable(engine_tests ../tests/engine_tests.cpp)

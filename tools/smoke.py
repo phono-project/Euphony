@@ -88,9 +88,12 @@ def main():
     parser.add_argument("--no-model", action="store_true", help="Check isolated IPC and dictionary fallback only")
     parser.add_argument("--model-dir", type=Path, default=os.environ.get("PHONO_TEST_MODEL_DIR"),
         help="Explicit downloaded Phono model directory; required unless --no-model")
+    parser.add_argument("--dictionary-dir", type=Path, default=os.environ.get("PHONO_TEST_DICTIONARY_DIR"))
     args = parser.parse_args()
-    if not args.no_model and (not args.model_dir or not (args.model_dir / "config.json").is_file()):
-        raise SystemExit("A model with config.json is required; pass --model-dir or PHONO_TEST_MODEL_DIR.")
+    if not args.no_model:
+        for folder in (args.model_dir, args.dictionary_dir):
+            if not folder or not (folder / "manifest.json").is_file():
+                raise SystemExit("Provide unpacked packages with --model-dir and --dictionary-dir.")
     bin_dir = args.bin_dir.resolve()
     broker = bin_dir / "EuphonyBroker.exe"
     core = bin_dir / "phono_core.dll"
@@ -136,6 +139,11 @@ def main():
         assert loaded["status"]["language_model_ready"], loaded["status"]
         assert loaded["config"]["prefer_unigram_single_syllable"] is True
         assert loaded["config"]["page_size"] == 5 and loaded["config"]["candidate_layout"] == "vertical"
+        assert loaded["config"]["engine"]["dictionaries"] == []
+        assert loaded["config"]["context"]["beam_size"] == 3
+        for invalid in ({"context": {"beam_size": 0}}, {"context": {"beam_size": 257}},
+                        {"engine": {"dictionaries": ["relative"]}}, {"engine": {"dictionaries": "bad"}}):
+            assert not call(pipe, {"op": "set_config", "config": invalid})["ok"]
         if args.no_model:
             configured = call(pipe, {"op": "set_config", "config": {"model_enabled": False}})
             assert configured["ok"], configured
@@ -200,17 +208,26 @@ def main():
             return
         configured = call(pipe, {"op": "set_config", "config": {
             "model_enabled": True,
+            "engine": {"dictionaries": [str(args.dictionary_dir.resolve())]},
             "model_directory": str(args.model_dir.resolve())}})
         assert configured["ok"], configured
-        result = type_text("nihao", session="model")
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            result = request("poll", session="model")
-            if not result.get("pending"):
-                break
-            time.sleep(0.03)
-        models = [candidate for candidate in result.get("candidates", []) if candidate.get("model")]
-        assert models, f"W8A8 produced no model candidates: {result.get('error', '')}"
+        def predictions():
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                result = request("poll", session="model")
+                if not result.get("pending"):
+                    return result, [item for item in result["candidates"] if item.get("model")]
+                time.sleep(0.03)
+            raise TimeoutError("Broker package inference timed out")
+
+        type_text("zjdx", session="model")
+        result, models = predictions()
+        assert models and models[0]["commit"] == "浙江大学", result
+        reloaded = call(pipe, {"op": "set_config", "reload_model": True,
+                              "config": {"context": {"beam_size": 1}}})
+        assert reloaded["ok"], reloaded
+        result, models = predictions()
+        assert len(models) == 1, result
         committed = request("key", session="model", key="Select",
             index=result["candidates"].index(models[0]), candidate_generation=result["candidate_generation"])
         assert committed.get("commit") == models[0]["commit"], "Model candidate did not commit"
@@ -228,8 +245,10 @@ def main():
                 time.sleep(0.02)
         assert restored["config"]["model_enabled"], "Configuration did not persist"
         assert restored["config"]["prefer_unigram_single_syllable"] is True
+        assert restored["config"]["engine"]["dictionaries"] == [str(args.dictionary_dir.resolve())]
+        assert restored["config"]["context"]["beam_size"] == 1
         report = {"ipc": "passed", "kenlm_official_model": "passed", "config_persistence": "passed",
-            "w8a8_dynamic_core": "passed", "model_candidates": [item["text"] for item in models],
+            "rvq96_static_retrieval": "passed", "model_candidates": [item["text"] for item in models],
             "profile": str(profile), "bin_directory": str(bin_dir)}
         report_directory = ROOT / "build/test-results"
         report_directory.mkdir(parents=True, exist_ok=True)

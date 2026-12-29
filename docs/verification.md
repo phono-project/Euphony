@@ -31,10 +31,9 @@ Dictionary changes are prepared outside the input lock and receive the latest le
 state at publication. The inference worker unloads the old model before loading a
 replacement. A failed model load leaves traditional input available.
 
-On Linux, run `python3 tools/traditional.py` followed by
-`ctest --test-dir build/traditional --output-on-failure`. These tests use the real
-libime decoder and injected model results. Windows CI also exercises the broker
-over IPC, including switching input modes during composition.
+模型目录、`engine.dictionaries` 有序目录列表或分词策略变更会重建模型。修改 `context.beam_size` 和缓存参数只重建会话及上下文管理器。核心负责历史 token 滑窗。停用模型会释放会话、缓存、模型和静态词典，SDK 动态库由后台复用。原地更换文件后可通过 `set_config` 的 `reload_model: true` 强制刷新。旧配置自动补齐空列表和默认束宽 3。
+
+The worker rebuilds the model when its directory, ordered dictionary list or tokenizer policy changes. Beam and cache changes recreate only the session and context manager. The core owns token windowing. Disabling inference releases sessions, caches, the model and static dictionaries. The broker retains the SDK library for reuse. Use `reload_model: true` with `set_config` to refresh unchanged paths. Existing profiles default to no static dictionaries and beam size 3.
 
 ## 候选生成策略 / Candidate generation
 
@@ -87,13 +86,13 @@ CTest runs x64 `common`, `engine`, `tsf_policy`, `tsf_smoke` and both x86 TSF te
 
 ## SDK 与缓存 / SDK and caches
 
-`dependencies.json` 固定 `phono-project/phono-core` 的 Windows x64 Release SDK，当前资产为 `phono-core-sdk-0.1.3-windows-x64.zip`。`tools/download_core.py` 下载到 `.deps/phono-core-0.1.3-windows-x64`，并检查包内版本与固定版本一致。构建使用 SDK 的 C ABI 头文件、DLL 与许可证，不拉取 core 源码。第一次完整构建前，固定 core Release 必须已发布资产。
+`dependencies.json` 固定 `phono-project/phono-core` 的 Windows x64 Release SDK，当前资产为 `phono-core-sdk-0.2.0-windows-x64.zip`。`tools/download_core.py` 下载到 `.deps/phono-core-0.2.0-windows-x64`，校验 SHA-256，并检查包内版本与固定版本一致。构建使用 SDK 的 C ABI 头文件、DLL 与许可证，不拉取 core 源码。第一次完整构建前，固定 core Release 必须已发布资产。
 
-`dependencies.json` pins the Windows x64 Release SDK from `phono-project/phono-core`, currently `phono-core-sdk-0.1.3-windows-x64.zip`. `tools/download_core.py` downloads to `.deps/phono-core-0.1.3-windows-x64` and checks that the installed version matches the pinned version. Builds use the SDK’s C ABI header, DLL, and licenses without fetching core sources. The pinned core Release must publish the asset before a first complete build.
+`dependencies.json` pins the Windows x64 Release SDK from `phono-project/phono-core`, currently `phono-core-sdk-0.2.0-windows-x64.zip`. `tools/download_core.py` downloads to `.deps/phono-core-0.2.0-windows-x64` and verifies the SHA-256 digest and that the installed version matches the pinned version. Builds use the SDK’s C ABI header, DLL, and licenses without fetching core sources. The pinned core Release must publish the asset before a first complete build.
 
-WebView2 SDK、词库来源和 KenLM 构建依赖使用固定版本。CI 只缓存 `.deps/vcpkg-installed`、`.deps/webview2`、core SDK 目录和 `data/zh_CN.lm`，不保存 vcpkg 构建树、下载目录或解压后的 ARPA 中间文件。已有语言模型可直接复用，无需下载源归档；`setup` 仍可从无缓存状态准备完整依赖。显式 SDK 覆盖可通过 `PHONO_CORE_SDK_DIR` 或构建入口的 `--core-sdk` 参数传入。
+WebView2 SDK、词库来源和 KenLM 构建依赖使用固定版本。CI 缓存 `.deps/vcpkg-installed`、`.deps/webview2`、core SDK 目录和 `data/zh_CN.lm`，不保存 vcpkg 构建树、下载目录或解压后的 ARPA 中间文件。已有语言模型可直接复用，无需下载源归档；`setup` 仍可从无缓存状态准备完整依赖。显式 SDK 覆盖可通过 `PHONO_CORE_SDK_DIR` 或构建入口的 `--core-sdk` 参数传入。
 
-WebView2 SDK, dictionary sources, and KenLM build dependencies use pinned versions. CI caches only `.deps/vcpkg-installed`, `.deps/webview2`, the core SDK directory, and `data/zh_CN.lm`, excluding vcpkg build trees, download directories, and extracted ARPA intermediates. An existing language model is reused without downloading its source archive; `setup` still prepares complete dependencies from an empty cache. Supply an explicit SDK override through `PHONO_CORE_SDK_DIR` or the build entry point’s `--core-sdk` argument.
+WebView2 SDK, dictionary sources, and KenLM build dependencies use pinned versions. CI caches `.deps/vcpkg-installed`, `.deps/webview2`, the core SDK directory, and `data/zh_CN.lm`, excluding vcpkg build trees, download directories, and extracted ARPA intermediates. An existing language model is reused without downloading its source archive; `setup` still prepares complete dependencies from an empty cache. Supply an explicit SDK override through `PHONO_CORE_SDK_DIR` or the build entry point’s `--core-sdk` argument.
 
 ```powershell
 pixi run python tools/workflow.py build --core-sdk C:\SDKs\phono-core
@@ -109,30 +108,35 @@ After updating the pinned core SDK dependency, validate and release Euphony sepa
 
 The workspace version in `pixi.toml` is the single source read by CMake, resources, manager scripts, package directory, ZIP, and EXE installer. Releases use `vX.Y.Z` tags and validate matching tag and package versions. Create the tag and publish its GitHub Release; `release.published` checks out the tag, then builds, tests, packages, and uploads. Stable releases and prereleases share this path, while pushing a tag alone does not trigger it. Write permission is granted separately to the upload job.
 
-手动入口的 `release_checks` 可执行安装器生命周期、真实模型和解压 ZIP 验证，`clean_dependencies` 可跳过依赖缓存以验证首次构建，`desktop_checks` 可在适合的桌面环境运行交互检查。ZIP 与 EXE 检查产物均保存在 Actions；只有已发布 Release 的执行向 Release 上传两种附件。
+手动入口的 `release_checks` 可执行安装器生命周期验证，`clean_dependencies` 可跳过依赖缓存以验证首次构建，`desktop_checks` 可在适合的桌面环境运行交互检查。ZIP 与 EXE 检查产物均保存在 Actions；只有已发布 Release 的执行向 Release 上传两种附件。
 
-The manual entry point’s `release_checks` runs installer lifecycle, real-model and extracted-ZIP validation, `clean_dependencies` skips dependency caches to check a first build, and `desktop_checks` runs interaction checks in a suitable desktop environment. Both ZIP and EXE artifacts are retained in Actions. Only published Release runs attach both to a Release.
+The manual entry point’s `release_checks` runs installer lifecycle checks, `clean_dependencies` skips dependency caches to check a first build, and `desktop_checks` runs interaction checks in a suitable desktop environment. Both ZIP and EXE artifacts are retained in Actions. Only published Release runs attach both to a Release.
 
 打包每次从干净的暂存目录开始，包含两个 TSF、后台、设置、core、词库、KenLM、装卸脚本、版本及许可证。Release 验证解压 ZIP 后只运行真实模型的加载、推理、候选提交和配置持久化检查，不重复日常无模型 IPC 行为测试；模型缺失或不完整会失败。模型包不随 ZIP 发布。
 
 Packaging starts with a clean staging directory each time and includes both TSF DLLs, broker, settings, core, dictionary, KenLM, management scripts, version information, and licenses. Release validation extracts the ZIP and checks only real-model loading, inference, candidate commits, and configuration persistence, without repeating routine model-free IPC behavior tests. Missing or incomplete models fail validation. Model packages are separate from the ZIP.
 
-本地下载程序将固定修订的 W8A8 模型保存到本仓库 `.cache/models/phonop2c_v2_2_base_w8a8_model`，随后向验证入口显式传入目录：
+每次 CI 都用真实 SDK、RVQ96 和基础词典测试 Linux 与 Windows 的推理、召回、配置切换与错误恢复。Windows 还解压发行 ZIP，通过 Broker IPC 验证提交和重启后的配置。两个测试包按依赖锁缓存，下载时校验 SHA-256。解压测试包需要 Python 3.14+，单独在 Pixi 环境外运行。
 
-CI 按模型仓库和固定 revision 缓存该目录，命中后跳过下载，仍执行真实推理验证。`clean_dependencies` 同时跳过模型缓存，以验证完整下载流程。
-
-The local downloader saves the pinned W8A8 revision to this repository’s `.cache/models/phonop2c_v2_2_base_w8a8_model`. Then pass that directory explicitly to validation:
-
-CI caches this directory by model repository and pinned revision. Cache hits skip downloading but still run real-inference validation. `clean_dependencies` also bypasses the model cache to exercise the complete download path.
+CI runs real SDK, RVQ96 and base dictionary tests on Linux and Windows, covering retrieval, hot updates and recovery. Windows also exercises the extracted ZIP through broker IPC, including commit and persistence after restart. Both fixtures are cached by dependency lock and SHA-256 checked on download. Run the ZIP/Zstandard download step outside Pixi with Python 3.14+.
 
 ```powershell
-pixi run python tools/download_models.py
-pixi run python tools/workflow.py release --model-dir .cache/models/phonop2c_v2_2_base_w8a8_model
+py -3.14 tools/download_models.py
+pixi run python tools/workflow.py release --model-dir .cache/models/model --dictionary-dir .cache/models/base
 ```
 
-也可设置 `PHONO_TEST_MODEL_DIR`。路径属于调用方，不设相邻仓库默认值。自动下载的发布模型应使用依赖文件固定的 Hugging Face 修订；用户模型下载命令见 README。
+Linux x86_64 本地验证 / Local Linux x86_64 validation
 
-Alternatively, set `PHONO_TEST_MODEL_DIR`. The caller owns that path, with no adjacent-repository default. Automatically downloaded release models should use the Hugging Face revision pinned by the dependency file. See the README for user model download commands.
+```bash
+python3.14 tools/download_models.py
+export PHONO_CORE_SDK_DIR="$(python3 tools/download_core.py --target linux-x86_64)"
+export PHONO_TEST_MODEL_DIR="$PWD/.cache/models/model"
+export PHONO_TEST_DICTIONARY_DIR="$PWD/.cache/models/base"
+python3 tools/traditional.py
+ctest --test-dir build/traditional --output-on-failure
+```
+
+不设置上述环境变量可只测试 libime 和模拟推理。Omit the environment variables for local libime and injected-inference tests.
 
 ## 诊断 / Diagnostics
 

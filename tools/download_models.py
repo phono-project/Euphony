@@ -1,36 +1,39 @@
-"""Download the pinned W8A8 release-test model into this repository's cache."""
+#!/usr/bin/env python3
+"""Fetch the pinned model and dictionary for release tests (Python 3.14+)."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
-import shutil
+import tempfile
 import urllib.request
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-MODEL = json.loads((ROOT / "dependencies.json").read_text(encoding="utf-8"))["model"]
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=ROOT / ".cache/models" / MODEL["repository"].split("/")[1])
-    args = parser.parse_args()
-    base = "https://huggingface.co/" + MODEL["repository"]
-    with urllib.request.urlopen("https://huggingface.co/api/models/" + MODEL["repository"] + "/revision/" + MODEL["revision"], timeout=60) as response:
-        metadata = json.load(response)
-    args.output.mkdir(parents=True, exist_ok=True)
-    for item in metadata["siblings"]:
-        name = item["rfilename"]
-        if name.startswith(".") or name.lower().endswith((".md", ".png", ".jpg")):
-            continue
-        target = args.output / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if target.is_file():
-            continue
-        temporary = target.with_suffix(target.suffix + ".download")
-        with urllib.request.urlopen(base + "/resolve/" + MODEL["revision"] + "/" + name, timeout=120) as source, temporary.open("wb") as output:
-            shutil.copyfileobj(source, output)
-        temporary.replace(target)
-    if not (args.output / "config.json").is_file():
-        raise SystemExit("Downloaded model is missing config.json")
-    print(args.output.resolve())
+
+def prepare(lock, target):
+    if not hasattr(zipfile, "ZIP_ZSTANDARD"):
+        raise SystemExit("ZIP/Zstd extraction requires Python 3.14+")
+    target.mkdir(parents=True, exist_ok=True)
+    for directory, package in lock["packages"].items():
+        url = f"https://huggingface.co/{lock['repository']}/resolve/{lock['revision']}/{package['path']}"
+        with tempfile.TemporaryFile(dir=target.parent) as archive:
+            with urllib.request.urlopen(url, timeout=120) as source:
+                while block := source.read(1 << 20):
+                    if archive.tell() + len(block) > package["size"]:
+                        raise ValueError("Oversized release fixture")
+                    archive.write(block)
+            archive.seek(0)
+            if hashlib.file_digest(archive, "sha256").hexdigest() != package["sha256"]:
+                raise ValueError("Release fixture checksum mismatch")
+            with zipfile.ZipFile(archive) as z:
+                z.extractall(target / directory)
+
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    lock = json.loads((ROOT / "dependencies.json").read_text(encoding="utf-8"))["model"]
+    parser.add_argument("--output", type=Path, default=ROOT / ".cache/models")
+    output = parser.parse_args().output.resolve()
+    prepare(lock, output)
+    print(output)
