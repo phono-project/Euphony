@@ -13,6 +13,15 @@ ROOT = Path(__file__).resolve().parents[1]
 DEPENDENCIES = json.loads((ROOT / "dependencies.json").read_text(encoding="utf-8"))
 WEBVIEW = DEPENDENCIES["webview2"]
 
+def find_vcpkg():
+    configured_root = os.environ.get("VCPKG_ROOT")
+    if configured_root:
+        candidate = Path(configured_root) / "vcpkg.exe"
+        if candidate.is_file():
+            return str(candidate)
+        raise SystemExit(f"VCPKG_ROOT does not contain vcpkg.exe: {candidate}")
+    return shutil.which("vcpkg")
+
 def setup_kenlm():
     installed = ROOT / ".deps/vcpkg-installed"
     prefix = installed / "x64-windows-static"
@@ -20,13 +29,9 @@ def setup_kenlm():
             "share/kenlm/kenlmConfig.cmake", "include/boost/bimap.hpp",
             "include/boost/iostreams/stream.hpp", "include/boost/ptr_container/ptr_vector.hpp")):
         return
-    vcpkg = shutil.which("vcpkg")
-    if not vcpkg and os.environ.get("VCPKG_ROOT"):
-        candidate = Path(os.environ["VCPKG_ROOT"]) / "vcpkg.exe"
-        if candidate.exists():
-            vcpkg = str(candidate)
+    vcpkg = find_vcpkg()
     if not vcpkg:
-        raise SystemExit("KenLM has no pixi win-64 package. Install vcpkg and add it to PATH, or set VCPKG_ROOT.")
+        raise SystemExit("KenLM has no pixi win-64 package. Install vcpkg and add it to PATH, or set VCPKG_ROOT to a directory containing vcpkg.exe.")
     subprocess.run([vcpkg, "install", "--triplet", "x64-windows-static",
         "--x-install-root=" + str(installed),
         "--x-buildtrees-root=" + str(ROOT / ".deps/vcpkg-buildtrees"),
