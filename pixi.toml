@@ -6,7 +6,7 @@ channels = ["conda-forge"]
 platforms = ["win-64"]
 
 [dependencies]
-python = ">=3.12,<3.14"
+python = ">=3.14,<3.15"
 cmake = ">=3.30,<5"
 ninja = ">=1.12,<2"
 nlohmann_json = ">=3.11,<4"

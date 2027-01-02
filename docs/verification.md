@@ -119,12 +119,12 @@ The manual entry point’s `release_checks` runs installer lifecycle checks, `cl
 
 Packaging starts with a clean staging directory each time and includes both TSF DLLs, broker, settings, core, dictionary, KenLM, management scripts, version information, and licenses. Release validation extracts the ZIP and checks only real-model loading, inference, candidate commits, and configuration persistence, without repeating routine model-free IPC behavior tests. Missing or incomplete models fail validation. Model packages are separate from the ZIP.
 
-每次 CI 都用真实 SDK、RVQ96 和基础词典测试 Linux 与 Windows 的推理、召回、配置切换与错误恢复。Windows 还解压发行 ZIP，通过 Broker IPC 验证提交和重启后的配置。两个测试包按依赖锁缓存，下载时校验 SHA-256。解压测试包需要 Python 3.14+，单独在 Pixi 环境外运行。
+每次 CI 都用真实 SDK、RVQ96 和基础词典测试 Linux 与 Windows 的推理、召回、配置切换与错误恢复。Windows 还解压发行 ZIP，通过 Broker IPC 验证提交和重启后的配置。两个测试包按依赖锁缓存，下载时校验 SHA-256。解压 ZIP/Zstandard 测试包需要 Python 3.14+。Windows 使用 Pixi 环境中的 Python 3.14。
 
-CI runs real SDK, RVQ96 and base dictionary tests on Linux and Windows, covering retrieval, hot updates and recovery. Windows also exercises the extracted ZIP through broker IPC, including commit and persistence after restart. Both fixtures are cached by dependency lock and SHA-256 checked on download. Run the ZIP/Zstandard download step outside Pixi with Python 3.14+.
+CI runs real SDK, RVQ96 and base dictionary tests on Linux and Windows, covering retrieval, hot updates and recovery. Windows also exercises the extracted ZIP through broker IPC, including commit and persistence after restart. Both fixtures are cached by dependency lock and SHA-256 checked on download. Extracting the ZIP/Zstandard packages requires Python 3.14+. On Windows, Pixi provides Python 3.14.
 
 ```powershell
-py -3.14 tools/download_models.py
+pixi run python tools/download_models.py
 pixi run python tools/workflow.py release --model-dir .cache/models/model --dictionary-dir .cache/models/base
 ```
 
