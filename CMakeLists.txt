@@ -66,11 +66,6 @@ else()
     add_executable(EuphonyBroker WIN32 src/broker/main.cpp src/broker/tray.cpp src/euphony.rc)
     target_include_directories(EuphonyBroker PRIVATE img)
     target_link_libraries(EuphonyBroker PRIVATE euphony_engine imm32 uxtheme)
-    # Keep Unicode KenLM paths local to our own process; injected TSF DLLs
-    # must not change the host application's code page.
-    set(utf8_manifest "${CMAKE_CURRENT_SOURCE_DIR}/src/broker/utf8.manifest")
-    target_link_options(EuphonyBroker PRIVATE "/MANIFESTINPUT:${utf8_manifest}")
-    set_property(TARGET EuphonyBroker APPEND PROPERTY LINK_DEPENDS "${utf8_manifest}")
 
     set(catalog_dir "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
     if(CMAKE_CONFIGURATION_TYPES)
@@ -88,6 +83,13 @@ else()
     set_property(TARGET EuphonySettings APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/settings/settings.html")
     target_include_directories(EuphonySettings PRIVATE "${WEBVIEW2_SDK_DIR}/build/native/include")
     target_link_libraries(EuphonySettings PRIVATE euphony_model_download gdi32 uuid comctl32 dwmapi gdiplus)
+    # KenLM paths and filesystem exception messages use the process code page.
+    # Never change the host application's code page through the injected TSF DLL.
+    set(utf8_manifest "${CMAKE_CURRENT_SOURCE_DIR}/src/broker/utf8.manifest")
+    foreach(target EuphonyBroker EuphonySettings)
+        target_link_options(${target} PRIVATE "/MANIFESTINPUT:${utf8_manifest}")
+        set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${utf8_manifest}")
+    endforeach()
     add_custom_command(TARGET EuphonySettings POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/src/settings/settings.html" "$<TARGET_FILE_DIR:EuphonySettings>/settings.html"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WEBVIEW2_SDK_DIR}/build/native/x64/WebView2Loader.dll"

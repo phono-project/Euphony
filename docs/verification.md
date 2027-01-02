@@ -115,9 +115,9 @@ The workspace version in `pixi.toml` is the single source read by CMake, resourc
 
 The manual entry point’s `release_checks` runs installer lifecycle checks, `clean_dependencies` skips dependency caches to check a first build, and `desktop_checks` runs interaction checks in a suitable desktop environment. Both ZIP and EXE artifacts are retained in Actions. Only published Release runs attach both to a Release.
 
-打包每次从干净的暂存目录开始，包含两个 TSF、后台、设置、core、词库、KenLM、装卸脚本、版本及许可证。Release 验证解压 ZIP 后只运行真实模型的加载、推理、候选提交和配置持久化检查，不重复日常无模型 IPC 行为测试；模型缺失或不完整会失败。模型包不随 ZIP 发布。
+打包每次从干净的暂存目录开始，包含两个 TSF、后台、设置、core、词库、KenLM、装卸脚本、版本及许可证。Release 验证解压 ZIP 后只运行真实模型的加载、推理、候选提交和配置持久化检查，不重复日常无模型 IPC 行为测试；模型缺失或不完整会失败。模型包不随 ZIP 发布。ZIP 额外包含 `data/dependencies.json`，设置页的可选模型下载按钮使用其中固定的 revision、大小、SHA-256 和下载源顺序。
 
-Packaging starts with a clean staging directory each time and includes both TSF DLLs, broker, settings, core, dictionary, KenLM, management scripts, version information, and licenses. Release validation extracts the ZIP and checks only real-model loading, inference, candidate commits, and configuration persistence, without repeating routine model-free IPC behavior tests. Missing or incomplete models fail validation. Model packages are separate from the ZIP.
+Packaging starts with a clean staging directory each time and includes both TSF DLLs, broker, settings, core, dictionary, KenLM, management scripts, version information, and licenses. Release validation extracts the ZIP and checks only real-model loading, inference, candidate commits, and configuration persistence, without repeating routine model-free IPC behavior tests. Missing or incomplete models fail validation. Model packages are separate from the ZIP. The ZIP also contains `data/dependencies.json`; the optional Settings download button uses its pinned revision, sizes, SHA-256 values, and source order.
 
 每次 CI 都用真实 SDK、RVQ96 和基础词典测试 Linux 与 Windows 的推理、召回、配置切换与错误恢复。Windows 还解压发行 ZIP，通过 Broker IPC 验证提交和重启后的配置。两个测试包按依赖锁缓存，下载时校验 SHA-256。解压 ZIP/Zstandard 测试包需要 Python 3.14+。Windows 使用 Pixi 环境中的 Python 3.14。
 

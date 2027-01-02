@@ -1,10 +1,19 @@
 #include "common/win_util.h"
 #include "settings/model_download.h"
+#include "settings/web_message.h"
 #include <fstream>
 #include <iostream>
 
 namespace fs = std::filesystem;
 using nlohmann::json;
+
+void test_error_response() {
+    json reply = {{"id", 42}, {"op", "download_models"},
+        {"result", {{"ok", false}, {"error", "无法创建目录：\xB5\xB1"}}}};
+    const auto received = json::parse(euphony::utf8(euphony::settings_web_message(reply)));
+    reply["result"]["error"] = "无法创建目录：\uFFFD\uFFFD";
+    if (received != reply) throw std::runtime_error("Lost a download reply containing non-UTF-8 bytes");
+}
 
 void test_cache(const fs::path& profile) {
     if (!SetEnvironmentVariableW(L"EUPHONY_USER_DIR", profile.c_str()) || euphony::user_directory() != profile)
@@ -53,6 +62,7 @@ int main() {
         std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
     if (!fs::create_directory(profile)) return 1;
     try {
+        test_error_response();
         test_cache(profile);
         fs::remove_all(profile);
         return 0;

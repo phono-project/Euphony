@@ -10,9 +10,9 @@ Euphony is a Chinese input method for Windows 10 (1903+) and Windows 11, support
 
 Download `Euphony-<version>-windows-x64-setup.exe` from [GitHub Releases](https://github.com/phono-project/Euphony/releases) and run the wizard. It supports Windows 10 (1903+) and Windows 11 x64, registers the input method for x64 and x86 applications, and adds Start menu settings and Windows Installed apps uninstall entries. Installation and removal do not invoke PowerShell.
 
-安装需要管理员权限，请使用准备使用输入法的同一 Windows 账户批准提权。安装前保存输入内容，退出旧设置窗口及托盘中的 Euphony。安装后按提示重启；未提示重启时，注销再登录。按 `Win+Space` 选择 Euphony，从开始菜单打开 **Euphony Settings**。设置需要下方链接的 WebView2 Runtime，整句候选的模型需单独下载。
+安装需要管理员权限，请使用准备使用输入法的同一 Windows 账户批准提权。安装前保存输入内容，退出旧设置窗口及托盘中的 Euphony。安装后按提示重启；未提示重启时，注销再登录。按 `Win+Space` 选择 Euphony，从开始菜单打开 **Euphony Settings**。设置需要下方链接的 WebView2 Runtime。整句候选的模型可以在设置页点击「下载推荐模型」获取，也可以继续按下方说明手动下载和配置。
 
-Administrator privileges are required; approve elevation under the Windows account that will use Euphony. Save any composition and exit the old settings window and Euphony tray first. Restart if prompted; otherwise sign out and back in. Select Euphony with `Win+Space` and open **Euphony Settings** from Start. Settings require the WebView2 Runtime linked below; download the sentence model separately.
+Administrator privileges are required; approve elevation under the Windows account that will use Euphony. Save any composition and exit the old settings window and Euphony tray first. Restart if prompted; otherwise sign out and back in. Select Euphony with `Win+Space` and open **Euphony Settings** from Start. Settings require the WebView2 Runtime linked below. Use “下载推荐模型” in Settings for a guided download, or keep using the manual setup below.
 
 更新时直接运行新版本安装包，沿用原目录。卸载时先退出设置和托盘程序，在 Windows「已安装的应用」中卸载 Euphony，然后重启以释放应用载入的 TSF DLL。配置、学习数据和单独下载的模型保留。
 
@@ -54,9 +54,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\manage.ps1 Settings
 
 ## 模型配置 / Model setup
 
-从 [ModelScope](https://modelscope.cn/models/afirelily/Phono-P2C) 或 [Hugging Face](https://huggingface.co/afirelily/Phono-P2C) 下载以下两个包，使用支持 ZIP/Zstandard 的工具分别解压到独立目录。旧版 v2.2 模型仍需使用旧版 Euphony。
+在设置中点击「下载推荐模型」。设置页会先复用校验通过的本地副本。需要下载时，程序先测试系统 `tar.exe` 能否解压 ZIP/Zstandard。测试通过后优先从 Hugging Face 下载模型，失败时尝试 ModelScope。词典优先从本次模型下载成功的来源获取。部分旧版 Windows 的 `tar.exe` 不支持此格式，遇到提示时请按下方说明手动配置。
 
-Download the two archives from either mirror and extract them to separate directories using a ZIP/Zstandard-capable tool. Keep the previous Euphony release for v2.2 models.
+Click “下载推荐模型” in Settings to reuse a verified local copy or download the recommended packages. Before downloading, Euphony checks whether Windows `tar.exe` can extract ZIP/Zstandard files. It tries Hugging Face first for the model and falls back to ModelScope. For the dictionary, it tries the source that delivered the model first. If the extraction check fails, use the manual steps below. Some older Windows builds lack the required extraction support.
+
+程序校验压缩包的 SHA-256 和解压后的文件清单，将模型和基础词典分别保存在 `%LOCALAPPDATA%\Euphony\models\<revision>` 下的 `model` 和 `base` 目录，随后不再保留 ZIP。首次配置只补全空缺的路径，保留已有模型路径、召回词典列表和模型开关。下载失败不会更改配置。
+
+Euphony checks each archive’s SHA-256 and verifies the extracted files against their manifests. It keeps the extracted `model` and `base` folders under `%LOCALAPPDATA%\Euphony\models\<revision>` and removes the ZIP files. First-time setup fills in missing paths and preserves existing model paths, dictionary lists and the model switch. Download failures leave settings unchanged.
+
+**手动配置**　从 [ModelScope](https://modelscope.cn/models/afirelily/Phono-P2C) 或 [Hugging Face](https://huggingface.co/afirelily/Phono-P2C) 下载以下两个包，使用支持 ZIP/Zstandard 的工具分别解压到独立目录。旧版 v2.2 模型仍需使用旧版 Euphony。
+
+**Manual setup**　Download the two archives from either mirror and extract them to separate directories using a ZIP/Zstandard-capable tool. Keep the previous Euphony release for v2.2 models.
 
 - 模型 / Model — `models/phono-model-beta01-rvq96-3.zip`
 - 基础词典 / Base dictionary — `dictionaries/phono-dict-base-v3-3.zip`

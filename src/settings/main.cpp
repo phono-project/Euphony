@@ -11,6 +11,8 @@
 
 #include "common/ipc.h"
 #include "common/config.h"
+#include "model_download.h"
+#include "web_message.h"
 #include "window_frame.h"
 
 #include <algorithm>
@@ -21,6 +23,7 @@
 #include <iomanip>
 #include <mutex>
 #include <sstream>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <vector>
@@ -78,7 +81,7 @@ public:
     ~SettingsApp() {
         {
             std::lock_guard lock(mutex_);
-            stopping_ = true;
+            stop_.request_stop();
             requests_.clear();
         }
         wake_.notify_one();
@@ -155,7 +158,7 @@ private:
     std::condition_variable wake_;
     std::deque<json> requests_;
     std::deque<json> responses_;
-    bool stopping_ = false;
+    std::stop_source stop_;
     int exit_code_ = 0;
     std::filesystem::path test_output_;
     ULONGLONG test_started_ = 0;
@@ -233,7 +236,7 @@ private:
                 return 0;
             case WM_DESTROY: {
                 std::lock_guard lock(app->mutex_);
-                app->stopping_ = true;
+                app->stop_.request_stop();
                 app->wake_.notify_one();
                 PostQuitMessage(app->exit_code_);
                 return 0;
@@ -317,10 +320,7 @@ private:
         }
     }
 
-    bool stopping() {
-        std::lock_guard lock(mutex_);
-        return stopping_;
-    }
+    bool stopping() const { return stop_.stop_requested(); }
 
     void configure_webview() {
         ComPtr<ICoreWebView2Settings> settings;
@@ -431,7 +431,16 @@ private:
     }
 
     void send(const json& response) {
-        if (webview_ && !stopping()) webview_->PostWebMessageAsJson(wide(response.dump()).c_str());
+        if (webview_ && !stopping()) webview_->PostWebMessageAsJson(euphony::settings_web_message(response).c_str());
+    }
+
+    void queue_response(json response) {
+        {
+            std::lock_guard lock(mutex_);
+            if (stopping()) return;
+            responses_.push_back(std::move(response));
+        }
+        PostMessageW(window_, response_message, 0, 0);
     }
 
     void handle_request(const json& request) {
@@ -446,7 +455,7 @@ private:
             pick_path(request);
             return;
         }
-        if (operation != "get_config" && operation != "set_config") return;
+        if (operation != "get_config" && operation != "set_config" && operation != "download_models") return;
         if (operation == "set_config" && (!request.contains("config") || !request["config"].is_object())) return;
         if (testing() && operation == "set_config") {
             finish_self_test({{"ok", false}, {"error", "Runtime self-test must not change configuration"}});
@@ -455,7 +464,7 @@ private:
         bool full = false;
         {
             std::lock_guard lock(mutex_);
-            if (stopping_) return;
+            if (stopping()) return;
             full = requests_.size() >= 8;
             if (!full) requests_.push_back(request);
         }
@@ -468,31 +477,32 @@ private:
             json request;
             {
                 std::unique_lock lock(mutex_);
-                wake_.wait(lock, [this] { return stopping_ || !requests_.empty(); });
-                if (stopping_) return;
+                wake_.wait(lock, [this] { return stopping() || !requests_.empty(); });
+                if (stopping()) return;
                 request = std::move(requests_.front());
                 requests_.pop_front();
             }
             json result;
             try {
-                if (!euphony::ensure_broker()) throw std::runtime_error("无法启动 Euphony 输入服务，请检查程序安装目录。");
-                euphony::IpcClient client(15000);
-                json message = {{"version", 1}, {"op", request["op"]}};
-                if (request["op"] == "set_config") {
-                    message["config"] = request["config"];
-                    message["reload_model"] = request.value("reload_model", false);
+                if (request["op"] == "download_models") {
+                    result = euphony::download_models(executable_directory(), [this, id = request["id"]](const json& progress) {
+                        queue_response({{"id", id}, {"op", "download_progress"}, {"result", progress}});
+                    }, stop_.get_token());
+                } else {
+                    if (!euphony::ensure_broker()) throw std::runtime_error("无法启动 Euphony 输入服务，请检查程序安装目录。");
+                    euphony::IpcClient client(15000);
+                    json message = {{"version", 1}, {"op", request["op"]}};
+                    if (request["op"] == "set_config") {
+                        message["config"] = request["config"];
+                        message["reload_model"] = request.value("reload_model", false);
+                    }
+                    result = client.call(message);
+                    if (request["op"] == "get_config") result["defaults"] = euphony::default_config();
                 }
-                result = client.call(message);
-                if (request["op"] == "get_config") result["defaults"] = euphony::default_config();
             } catch (const std::exception& error) {
                 result = {{"ok", false}, {"error", error.what()}};
             }
-            {
-                std::lock_guard lock(mutex_);
-                if (stopping_) return;
-                responses_.push_back({{"id", request["id"]}, {"op", request["op"]}, {"result", std::move(result)}});
-            }
-            PostMessageW(window_, response_message, 0, 0);
+            queue_response({{"id", request["id"]}, {"op", request["op"]}, {"result", std::move(result)}});
         }
     }
 
@@ -532,7 +542,7 @@ private:
             const fields = document.getElementById('fields');
             if (!fields || fields.disabled) return {ready:false};
             const ids = ['input-mode','shuangpin-scheme','anchor-candidates','wait-for-model','model-wait-timeout-ms','page-size','candidate-layout','model-candidate-color','user-candidate-color','invalid-input','learning',
-                'model-enabled','prefer-unigram-single-syllable','user-words-exact-only','user-words-enabled','user-weight','model-weight','native-weight','model-user-candidate-color','dark-model-user-candidate-color','user-word-mode','pause-user-encoding','lexicon-status','model-directory','model-dictionaries','beam-size','reload-model','dictionary-path','language-model-path','english-dictionary-path','english-min-letters','english-max-distance','english-weight','english-candidate-color','dark-english-candidate-color','use-surrounding',
+                'model-enabled','prefer-unigram-single-syllable','user-words-exact-only','user-words-enabled','user-weight','model-weight','native-weight','model-user-candidate-color','dark-model-user-candidate-color','user-word-mode','pause-user-encoding','lexicon-status','model-directory','model-dictionaries','beam-size','model-download','model-download-status','reload-model','dictionary-path','language-model-path','english-dictionary-path','english-min-letters','english-max-distance','english-weight','english-candidate-color','dark-english-candidate-color','use-surrounding',
                 'history-characters','context-slots','chinese-punctuation','full-width','full-width-digits','full-width-symbols','lowercase-ascii','normalize-v','separators',
                 'max-pinyin-chars','max-context-length','max-history-length','max-pinyin-length',
                 'slack-interval','min-accept-context','trial-ratio','decay-alpha','decay-lambda'];
@@ -635,6 +645,24 @@ private:
             const scrollTop = document.querySelector('nav a.active').getAttribute('href') === '#input';
             const viewport = {width:innerWidth,height:innerHeight};
             const footer = document.querySelector('footer').getBoundingClientRect();
+        )JS"
+        LR"JS(
+            const download = {model_directory:'C:/model',dictionary_directory:'C:/base'};
+            const summary = modelDownloadSummary({...download,reused:true},'配置保持不变');
+            const before = {model_enabled:true,page_size:5};
+            const current = {config:{model_enabled:false,page_size:9}};
+            const patch = modelDownloadPatch(before,current,download);
+            const custom = {engine:{dictionaries:['C:/custom']}};
+            const pathPatch = JSON.stringify(patch) === JSON.stringify({model_directory:'C:/model',engine:{dictionaries:['C:/base']}}) &&
+                !modelDownloadPatch(before,{config:custom},download).engine && !modelDownloadPatch(custom,current,download).engine &&
+                !modelDownloadPatch(before,{config:{model_directory:'C:/other'}},download) &&
+                !modelDownloadPatch({model_directory:'C:/other'},current,download);
+            const invalid = {config:{model_directory:'',engine:{dictionaries:[]}},status:{config_error:'Invalid configuration'}};
+            const requests = new Map(), bridge = {postMessage() {}};
+            postSettingsRequest(bridge, requests, {id:1, op:'download_models'});
+            postSettingsRequest(bridge, requests, {id:2, op:'get_config'});
+            const waitsForWorker = requests.get(1).timeout === null && requests.get(2).timeout !== null;
+            for (const request of requests.values()) { clearTimeout(request.timeout); request.resolve(); }
             return {ready:true,missing,reset_isolated:resetIsolated,reset_model:resetModel,reset_auto:resetAuto,reset_distance:resetDistance,reset_dictionary:resetDictionary,reset_count:resetButtons.length,scroll_forward:scrollForward,scroll_backward:scrollBackward,scroll_bottom:scrollBottom,scroll_top:scrollTop,sidebar_sticky:sidebarSticky,dark_theme:darkTheme,light_theme:lightTheme,system_theme:systemTheme,theme_reverted:themeReverted,control_count:document.querySelectorAll('[data-key]').length,
                 schemes:document.getElementById('shuangpin-scheme').options.length,
                 dirty_state:dirtyState,scheme_toggle:schemeToggle,validation,
@@ -674,6 +702,12 @@ private:
                 chinese_punctuation:document.getElementById('chinese-punctuation').checked,
                 viewport,footer_visible:footer.top >= 0 && footer.bottom <= innerHeight,
                 model_status:document.getElementById('model-status').textContent,
+                model_download_button:!!document.getElementById('model-download'),
+                model_download_patch:pathPatch,
+                model_download_paths:summary.includes(download.model_directory) && summary.includes(download.dictionary_directory),
+                model_download_waits_for_worker:waitsForWorker,
+                model_download_preserves_invalid_config:modelDownloadPatch(before,invalid,download) === null,
+                model_download_status:!!document.getElementById('model-download-status'),
                 dictionary_status:document.getElementById('dictionary-status').textContent,
                 language_model_status:document.getElementById('language-model-status').textContent};
         })())JS";
@@ -705,7 +739,10 @@ private:
                             test_dom_.value("layout_dirty_state", false) &&
                             test_dom_.value("language_model_picker", false) && test_dom_.value("dictionaries_collapsed", false) && test_dom_.value("core_picker_removed", false) &&
                             test_dom_.value("scheme_toggle", false) && test_dom_.value("validation", false) &&
-                            test_dom_.value("reverted", false) && test_dom_.value("footer_visible", false);
+                            test_dom_.value("reverted", false) && test_dom_.value("footer_visible", false) &&
+                            test_dom_.value("model_download_button", false) && test_dom_.value("model_download_status", false) &&
+                            test_dom_.value("model_download_waits_for_worker", false) && test_dom_.value("model_download_paths", false) &&
+                            test_dom_.value("model_download_patch", false) && test_dom_.value("model_download_preserves_invalid_config", false);
                         for (const char* key : {"english_dictionary_path", "english_min_letters", "english_max_distance", "english_weight", "native_weight", "model_weight", "model_user_candidate_color", "dark_model_user_candidate_color", "english_candidate_color", "dark_english_candidate_color", "model_directory", "dictionary_path", "language_model_path", "prefer_unigram_single_syllable", "user_words_exact_only", "user_words_enabled", "user_weight", "anchor_candidates", "wait_for_model", "model_wait_timeout_ms", "page_size", "candidate_layout", "model_candidate_color", "user_candidate_color", "input_mode", "shuangpin_scheme", "model_enabled", "full_width", "full_width_digits", "full_width_symbols", "chinese_punctuation"})
                             valid = valid && test_dom_.at(key) == test_config_.at(key);
                         if (!valid) {
