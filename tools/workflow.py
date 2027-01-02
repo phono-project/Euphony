@@ -83,6 +83,7 @@ def main():
             run(sys.executable, "tools/build.py", "configure", "--arch", arch, *options)
             run(sys.executable, "tools/build.py", "build", "--arch", arch)
     elif args.action in ("test", "verify"):
+        run(sys.executable, "-m", "unittest", "tests/test_model_catalog.py")
         run(sys.executable, "-m", "unittest", "tests/test_setup.py")
         for arch in ("x64", "x86"):
             run(sys.executable, "tools/build.py", "test", "--arch", arch)

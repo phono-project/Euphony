@@ -31,6 +31,19 @@
   "model": {
     "repository": "afirelily/Phono-P2C",
     "revision": "eb4e0a4a37c0b4a73b51e321c851ced7d48d9fe2",
+    "download_sources": [
+      {
+        "id": "huggingface",
+        "label": "Hugging Face",
+        "base_url": "https://huggingface.co/{repository}/resolve/{revision}"
+      },
+      {
+        "id": "modelscope",
+        "label": "ModelScope",
+        "revision": "635b7f314ba2dda9a2fb45e735cb670dfc90373b",
+        "base_url": "https://modelscope.cn/models/{repository}/resolve/{revision}"
+      }
+    ],
     "packages": {
       "model": {
         "path": "models/phono-model-beta01-rvq96-3.zip",
