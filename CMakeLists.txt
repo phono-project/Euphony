@@ -66,17 +66,30 @@ else()
     add_executable(EuphonyBroker WIN32 src/broker/main.cpp src/broker/tray.cpp src/euphony.rc)
     target_include_directories(EuphonyBroker PRIVATE img)
     target_link_libraries(EuphonyBroker PRIVATE euphony_engine imm32 uxtheme)
-    # Keep Unicode KenLM paths local to our own process; injected TSF DLLs
-    # must not change the host application's code page.
-    set(utf8_manifest "${CMAKE_CURRENT_SOURCE_DIR}/src/broker/utf8.manifest")
-    target_link_options(EuphonyBroker PRIVATE "/MANIFESTINPUT:${utf8_manifest}")
-    set_property(TARGET EuphonyBroker APPEND PROPERTY LINK_DEPENDS "${utf8_manifest}")
 
-    add_executable(EuphonySettings WIN32 src/settings/main.cpp src/euphony.rc)
+    set(catalog_dir "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
+    if(CMAKE_CONFIGURATION_TYPES)
+        string(APPEND catalog_dir "/$<CONFIG>")
+    endif()
+    set(catalog "${catalog_dir}/data/dependencies.json")
+    add_custom_command(OUTPUT "${catalog}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${catalog_dir}/data"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/dependencies.json" "${catalog}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/dependencies.json" VERBATIM)
+    add_library(euphony_model_download STATIC src/settings/model_download.cpp)
+    target_link_libraries(euphony_model_download PUBLIC euphony_common PRIVATE winhttp bcrypt)
+    add_executable(EuphonySettings WIN32 src/settings/main.cpp src/euphony.rc "${catalog}")
     target_include_directories(EuphonySettings PRIVATE img)
     set_property(TARGET EuphonySettings APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/settings/settings.html")
     target_include_directories(EuphonySettings PRIVATE "${WEBVIEW2_SDK_DIR}/build/native/include")
-    target_link_libraries(EuphonySettings PRIVATE euphony_common gdi32 uuid comctl32 dwmapi gdiplus)
+    target_link_libraries(EuphonySettings PRIVATE euphony_model_download gdi32 uuid comctl32 dwmapi gdiplus)
+    # KenLM paths and filesystem exception messages use the process code page.
+    # Never change the host application's code page through the injected TSF DLL.
+    set(utf8_manifest "${CMAKE_CURRENT_SOURCE_DIR}/src/broker/utf8.manifest")
+    foreach(target EuphonyBroker EuphonySettings)
+        target_link_options(${target} PRIVATE "/MANIFESTINPUT:${utf8_manifest}")
+        set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${utf8_manifest}")
+    endforeach()
     add_custom_command(TARGET EuphonySettings POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/src/settings/settings.html" "$<TARGET_FILE_DIR:EuphonySettings>/settings.html"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WEBVIEW2_SDK_DIR}/build/native/x64/WebView2Loader.dll"
@@ -96,7 +109,7 @@ else()
     install(DIRECTORY "${PHONO_CORE_SDK_DIR}/share/licenses/phono-core/" DESTINATION licenses/phono-core)
     install(FILES "${PHONO_CORE_SDK_DIR}/share/phono-core/VERSION" DESTINATION licenses/phono-core)
     install(FILES "${PHONO_CORE_SDK_DIR}/share/phono-core/build-info.json" DESTINATION licenses/phono-core OPTIONAL)
-    install(FILES data/libime.tsv data/english.tsv data/zh_CN.lm DESTINATION data)
+    install(FILES data/libime.tsv data/english.tsv data/zh_CN.lm dependencies.json DESTINATION data)
     install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.deps/vcpkg-installed/x64-windows-static/share/" DESTINATION licenses/vcpkg
         FILES_MATCHING PATTERN copyright)
     install(FILES data/README.md DESTINATION data)
@@ -112,6 +125,9 @@ else()
         add_executable(common_tests tests/common_tests.cpp)
         target_link_libraries(common_tests PRIVATE euphony_common)
         add_test(NAME common COMMAND common_tests)
+        add_executable(model_download_tests tests/model_download_tests.cpp)
+        target_link_libraries(model_download_tests PRIVATE euphony_model_download)
+        add_test(NAME model_download COMMAND model_download_tests)
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_tests.cpp")
             add_executable(engine_tests tests/engine_tests.cpp)
             target_link_libraries(engine_tests PRIVATE euphony_engine)

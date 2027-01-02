@@ -63,6 +63,7 @@
     .dot { display:inline-block; flex:none; width:7px; height:7px; border-radius:50%; background:var(--dot); }
     .dot.ready { background:var(--ready); }.dot.warning { background:var(--warning); }.dot.error { background:#a4342e; }
     .status-detail { color:var(--muted); font-size:11px; margin-top:5px; overflow-wrap:anywhere; }
+    #model-download-status { white-space:pre-wrap; }
     section { scroll-margin-top:20px; margin-bottom:20px; border:1px solid var(--line); border-radius:var(--radius); padding:24px; background:var(--surface); }
     .section-head { margin-bottom:20px; }
     .row { display:flex; justify-content:space-between; gap:24px; align-items:center; padding:15px 0; border-top:1px solid var(--row-line); }
@@ -273,6 +274,8 @@
               <label for="model-directory">模型目录</label>
               <div class="path-input"><input id="model-directory" data-key="model_directory" type="text" placeholder="选择解压后的模型目录" spellcheck="false" autocomplete="off"><button type="button" class="button small" data-pick="model_directory">选择目录</button></div>
               <p class="hint">选择含 manifest.json 的 phono-core 0.2 模型目录。旧版模型需要重新下载。</p>
+              <button type="button" class="button small" id="model-download">下载推荐模型</button>
+              <p id="model-download-status" class="status-detail" role="status">默认先尝试 Hugging Face，失败后切换到 ModelScope。已有路径和手动配置不会被替换。</p>
               <button type="button" class="button small" id="reload-model">重新加载已保存的模型与词典</button>
             </div>
             <div class="path-field">
@@ -372,6 +375,38 @@
     <div class="actions"><button id="revert" type="button" class="button" disabled>取消更改</button><button id="save" type="button" class="button primary" disabled>保存设置</button></div>
   </footer>
   <script>
+  // Fill only paths that stayed empty while the download was in progress.
+  function modelDownloadPatch(before, {config: current, status}, download) {
+    // On a load error the broker returns defaults. Only an explicit save may replace the file.
+    if (status?.config_error || before.model_directory || current.model_directory) return null;
+    const patch = {model_directory:download.model_directory};
+    if (!before.engine?.dictionaries?.length && !current.engine?.dictionaries?.length)
+      patch.engine = {dictionaries:[download.dictionary_directory]};
+    return patch;
+  }
+
+  function modelDownloadSummary(download, outcome) {
+    const sources = [...new Set([download.model_source, download.dictionary_source].filter(Boolean))];
+    const completion = download.reused ? '已找到并校验推荐模型' : '已下载推荐模型';
+    return `${completion}${sources.length ? `（${sources.join('、')}）` : ''}。${outcome}。\n` +
+      `模型目录：${download.model_directory}\n召回词典目录：${download.dictionary_directory}`;
+  }
+
+  function postSettingsRequest(native, pending, message) {
+    const {id, op} = message;
+    return new Promise((resolve, reject) => {
+      // Only the worker can finish or cancel a download. Expiring it here would
+      // re-enable Save while the same worker is still busy downloading.
+      const timeout = op === 'download_models' ? null : setTimeout(() => {
+        pending.delete(id);
+        reject(new Error('输入服务响应超时。请稍后重新载入；正在进行的资源加载可能仍会完成。'));
+      }, 30000);
+      pending.set(id, {op, resolve, timeout});
+      try { native.postMessage(message); }
+      catch (error) { clearTimeout(timeout); pending.delete(id); reject(error); }
+    });
+  }
+
   (() => {
     'use strict';
     const $ = id => document.getElementById(id);
@@ -440,6 +475,7 @@
     function setBusy(value) {
       busy = value;
       $('reload-model').disabled = busy || dirty || !saved?.model_enabled || !saved?.model_directory;
+      $('model-download').disabled = busy || dirty || !saved;
       $('fields').disabled = busy || !saved;
       $('refresh').disabled = busy;
       $('save').disabled = busy || !saved || !dirty;
@@ -536,25 +572,31 @@
       dirty = JSON.stringify(collect()) !== JSON.stringify(saved);
       setState(dirty ? '有尚未保存的更改' : '所有更改已保存', dirty ? 'dirty' : '');
       $('reload-model').disabled = dirty || !saved.model_enabled || !saved.model_directory;
+      $('model-download').disabled = dirty || !saved;
       $('save').disabled = !dirty;
       $('revert').disabled = !dirty;
       updateScheme();
     }
     function request(op, extra = {}) {
       if (!native) return Promise.reject(new Error('此页面需要在 Euphony 设置窗口中打开。'));
-      const id = ++serial;
-      return new Promise((resolve, reject) => {
-        const timeout = setTimeout(() => {
-          pending.delete(id);
-          reject(new Error('输入服务响应超时。请稍后重新载入；正在进行的资源加载可能仍会完成。'));
-        }, 30000);
-        pending.set(id, {resolve, reject, timeout});
-        native.postMessage({id, op, ...extra});
-      });
+      return postSettingsRequest(native, pending, {id:++serial, op, ...extra});
     }
-    let statusTimer;
+    function setDownloadStatus(text) {
+      $('model-download-status').textContent = text;
+    }
+    let statusTimer = null;
+    function scheduleStatusPoll(config) {
+      statusTimer = setTimeout(async () => {
+        if (saved !== config || busy) return;
+        try {
+          const response = await request('get_config');
+          if (response.ok && saved === config && !busy) showStatus(config, response.status);
+        } catch (error) { showError('无法读取模型状态', error.message); }
+      }, 750);
+    }
     function showStatus(config, status = {}) {
       clearTimeout(statusTimer);
+      statusTimer = null;
       const lex = status.user_lexicon || {};
       const encoding = config.user_words_enabled && config.user_word_mode !== 'rules' && config.model_enabled && status.model_ready;
       const info = [`用户词 ${lex.words || 0} 条`];
@@ -574,13 +616,7 @@
       if ((config.model_enabled && config.model_directory && !status.model_ready && !status.model_error) ||
           lex.pending_keys || (encoding && lex.available && !lex.encoding_failed &&
           (lex.running || (lex.pending && !config.pause_user_encoding)))) {
-        statusTimer = setTimeout(async () => {
-          if (saved !== config || busy) return;
-          try {
-            const response = await request('get_config');
-            if (response.ok && saved === config && !busy) showStatus(config, response.status);
-          } catch (error) { showError('无法读取模型状态', error.message); }
-        }, 750);
+        scheduleStatusPoll(config);
       }
       const modelReady = status.model_ready === true;
       const dictionaryReady = status.dictionary_ready === true;
@@ -665,6 +701,43 @@
       finally { button.disabled = false; }
     }));
     $('settings').addEventListener('submit', event => { event.preventDefault(); save(); });
+    $('model-download').addEventListener('click', async () => {
+      if (dirty || busy || !saved) return;
+      // The worker cannot answer status requests during a download. On success
+      // showStatus decides whether the new configuration still needs polling.
+      const resumePolling = statusTimer !== null;
+      clearTimeout(statusTimer);
+      statusTimer = null;
+      setBusy(true);
+      let download;
+      clearError();
+      setDownloadStatus('正在准备推荐模型…');
+      try {
+        const result = await request('download_models');
+        if (!result.ok) throw new Error(result.error || '无法下载推荐模型。');
+        download = result;
+        // Tray commands can change the broker configuration independently of this page.
+        let latest = await request('get_config');
+        if (!latest.ok || !latest.config) throw new Error(latest.error || '无法读取当前配置。');
+        const patch = modelDownloadPatch(saved, latest, result);
+        const configError = latest.status?.config_error;
+        let outcome = configError ? '配置文件有误，未自动修改设置。请修复配置后重试' : '当前模型路径和词典配置保持不变';
+        if (patch) {
+          latest = await request('set_config', {config:patch, reload_model:true});
+          if (!latest.ok || !latest.config) throw new Error(latest.error || '无法确认配置是否已保存。');
+          outcome = latest.config.model_enabled ? '模型已启用' : '模型路径已保存，模型仍处于关闭状态';
+        }
+        saved = clone(latest.config);
+        loadForm(saved);
+        showStatus(saved, latest.status || {});
+        setDownloadStatus(modelDownloadSummary(download, outcome));
+        setState(outcome, configError ? '' : 'saved');
+      } catch (error) {
+        setDownloadStatus(download ? modelDownloadSummary(download, '请重新载入设置以确认配置') : '下载未完成。');
+        showError(download ? '无法确认模型配置' : '无法下载推荐模型', error.message);
+        if (resumePolling) scheduleStatusPoll(saved);
+      } finally { setBusy(false); }
+    });
     $('reload-model').addEventListener('click', async () => {
       if (dirty || busy || !saved) return;
       setBusy(true);
@@ -711,6 +784,22 @@
       if (message.op === 'error') { showError('设置请求出错', message.result && message.result.error); return; }
       const waiting = pending.get(message.id);
       if (!waiting) return;
+      if (message.op === 'download_progress') {
+        if (waiting.op !== 'download_models') return;
+        const progress = message.result || {};
+        const packageName = progress.package === 'base' ? '召回词典' : '神经模型';
+        if (progress.phase === 'checking_extractor') setDownloadStatus('正在检查 Windows 对 ZIP/Zstandard 的解压支持…');
+        else if (progress.phase === 'starting') setDownloadStatus('正在准备推荐模型…');
+        else if (progress.phase === 'connecting') setDownloadStatus(`正在连接 ${progress.source}，准备下载${packageName}…`);
+        else if (progress.phase === 'download') {
+          const total = Number(progress.total), received = Number(progress.received);
+          const source = progress.source ? ` · ${progress.source}` : '';
+          setDownloadStatus(total > 0 ? `正在下载${packageName}${source} · ${Math.floor(received / total * 100)}%` : `正在下载${packageName}${source}…`);
+        } else if (progress.phase === 'extracting') setDownloadStatus('正在解压并校验推荐模型…');
+        else if (progress.phase === 'completed') setDownloadStatus('下载完成，正在应用配置…');
+        return;
+      }
+      if (message.op !== waiting.op) return;
       clearTimeout(waiting.timeout); pending.delete(message.id); waiting.resolve(message.result || {ok:false, error:'输入服务响应无效。'});
     });
     updateTheme();

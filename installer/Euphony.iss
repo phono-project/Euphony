@@ -56,5 +56,5 @@ Name: "{group}\Euphony Settings"; Filename: "{app}\EuphonySettings.exe"; Working
 Name: "{group}\Uninstall Euphony"; Filename: "{uninstallexe}"
 
 [Messages]
-FinishedLabel=Euphony is installed. Restart Windows if prompted; otherwise sign out and back in before using Win+Space to select Euphony. Open Euphony Settings from Start to select your separately downloaded model. Settings require Microsoft WebView2 Evergreen Runtime.
+FinishedLabel=Euphony is installed. Restart Windows if prompted; otherwise sign out and back in before using Win+Space to select Euphony. Open Euphony Settings from Start to download or select a model. Settings require Microsoft WebView2 Evergreen Runtime.
 ConfirmUninstall=Save your work and exit Euphony from its tray menu before continuing.%n%nDo you want to remove Euphony? Preferences, learned vocabulary and separately downloaded models will be kept.

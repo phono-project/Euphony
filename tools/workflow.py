@@ -23,7 +23,7 @@ def package():
         run(sys.executable, "tools/build.py", "package", "--arch", arch, "--install-dir", str(stage))
     required = ("EuphonyBroker.exe", "EuphonySettings.exe", "EuphonyTsf.dll", "x86/EuphonyTsf.dll",
         "EuphonyTraditional.dll", "data/sc.dict", "data/mixed.tsv",
-        "licenses/traditional/traditional/sources.json", "phono_core.dll", "WebView2Loader.dll", "settings.html", "data/libime.tsv", "data/english.tsv", "data/zh_CN.lm",
+        "licenses/traditional/traditional/sources.json", "phono_core.dll", "WebView2Loader.dll", "settings.html", "data/libime.tsv", "data/english.tsv", "data/zh_CN.lm", "data/dependencies.json",
         "tools/manage.ps1", "tools/register.ps1", "tools/unregister.ps1", "tools/version.ps1", "VERSION")
     for name in required:
         if not (stage / name).is_file():
@@ -83,6 +83,8 @@ def main():
             run(sys.executable, "tools/build.py", "configure", "--arch", arch, *options)
             run(sys.executable, "tools/build.py", "build", "--arch", arch)
     elif args.action in ("test", "verify"):
+        run(sys.executable, "-m", "unittest", "tests/test_model_catalog.py")
+        run(sys.executable, "-m", "unittest", "tests/test_setup.py")
         for arch in ("x64", "x86"):
             run(sys.executable, "tools/build.py", "test", "--arch", arch)
         run(sys.executable, "tools/smoke.py", "--bin-dir", str(ROOT / "build/x64/bin"), "--no-model")
