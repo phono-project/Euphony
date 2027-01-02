@@ -23,7 +23,7 @@ def package():
         run(sys.executable, "tools/build.py", "package", "--arch", arch, "--install-dir", str(stage))
     required = ("EuphonyBroker.exe", "EuphonySettings.exe", "EuphonyTsf.dll", "x86/EuphonyTsf.dll",
         "EuphonyTraditional.dll", "data/sc.dict", "data/mixed.tsv",
-        "licenses/traditional/traditional/sources.json", "phono_core.dll", "WebView2Loader.dll", "settings.html", "data/libime.tsv", "data/english.tsv", "data/zh_CN.lm",
+        "licenses/traditional/traditional/sources.json", "phono_core.dll", "WebView2Loader.dll", "settings.html", "data/libime.tsv", "data/english.tsv", "data/zh_CN.lm", "data/dependencies.json",
         "tools/manage.ps1", "tools/register.ps1", "tools/unregister.ps1", "tools/version.ps1", "VERSION")
     for name in required:
         if not (stage / name).is_file():
